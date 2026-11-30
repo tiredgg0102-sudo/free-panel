@@ -162,12 +162,24 @@
           <td class="mono" style="color:var(--text-3);">{{ u.id }}</td>
           <td class="mono" style="color:var(--text);">{{ u.username }}</td>
           <td class="mono" style="font-size:.72rem;">{{ u.signup_ip }}</td>
-          <td>{% if u.is_admin %}<span class="badge badge-purple">admin</span>{% else %}<span class="badge badge-grey">user</span>{% endif %}</td>
+          <td>{% if u.id == initial_admin_id %}<span class="badge badge-purple">owner</span>{% elif u.is_admin %}<span class="badge badge-purple">admin</span>{% else %}<span class="badge badge-grey">user</span>{% endif %}</td>
           <td>{% if u.is_suspended %}<span class="badge badge-red">suspended</span>{% else %}<span class="badge badge-green">active</span>{% endif %}</td>
           <td>{% if u.is_vpn_signup %}<span class="badge badge-yellow" title="{{ u.vpn_provider }}">VPN</span>{% else %}—{% endif %}</td>
           <td class="mono" style="font-size:.68rem;color:var(--text-3);">{{ u.created_at | strftime }}</td>
           <td>
             <div style="display:flex;gap:.3rem;flex-wrap:wrap;">
+              {% if is_initial_admin and not u.is_admin %}
+              <form method="post" action="{{ url_for('admin_user_promote', user_id=u.id) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="btn btn-primary btn-sm" onclick="return confirm('Grant admin access to {{ u.username }}?')">Make admin</button>
+              </form>
+              {% endif %}
+              {% if is_initial_admin and u.is_admin and u.id != initial_admin_id %}
+              <form method="post" action="{{ url_for('admin_user_demote', user_id=u.id) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="btn btn-warn btn-sm" onclick="return confirm('Remove admin access from {{ u.username }}?')">Remove admin</button>
+              </form>
+              {% endif %}
               {% if not u.is_admin %}
               {% if u.is_suspended %}
               <form method="post" action="{{ url_for('admin_user_unsuspend', user_id=u.id) }}">

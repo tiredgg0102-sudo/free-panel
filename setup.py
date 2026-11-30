@@ -317,10 +317,17 @@ def create_admin(con, opts):
             password = gen_password()
             print(f"\n  Generated admin password: {password}")
 
-    con.execute(
+    cur = con.execute(
         "INSERT INTO users(username,password,signup_ip,is_admin,created_at,recovery_code_shown)"
         " VALUES(?,?,?,1,?,1)",
         (username, generate_password_hash(password), "127.0.0.1", int(time.time())),
+    )
+    # Remember which account is the original owner. Promoted admins must never
+    # be able to grant admin rights or take over this account.
+    con.execute(
+        "INSERT INTO panel_config(key,value) VALUES('initial_admin_id',?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (str(cur.lastrowid),),
     )
     con.commit()
     print(f"\n  OK Admin '{username}' created.")

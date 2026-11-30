@@ -274,6 +274,49 @@ def init_db():
     db.close()
 
 
+# ── Initial (owner) account ──────────────────────────────────────────────────
+
+INITIAL_ADMIN_KEY = "initial_admin_id"
+
+def get_initial_admin_id(db=None):
+    """Return the id of the account created by first-run setup.
+
+    Fresh installs record the id in panel_config.  Installs upgraded from an
+    older version fall back to the oldest admin, which is the setup account.
+    """
+    close_db = db is None
+    db = db or get_db()
+    try:
+        row = db.execute(
+            "SELECT value FROM panel_config WHERE key=?", (INITIAL_ADMIN_KEY,)
+        ).fetchone()
+        if row:
+            try:
+                configured = int(row["value"])
+            except (TypeError, ValueError):
+                configured = None
+            if configured is not None and db.execute(
+                "SELECT 1 FROM users WHERE id=? AND is_admin=1", (configured,)
+            ).fetchone():
+                return configured
+        row = db.execute(
+            "SELECT id FROM users WHERE is_admin=1 ORDER BY id LIMIT 1"
+        ).fetchone()
+        return int(row["id"]) if row else None
+    except sqlite3.Error:
+        return None
+    finally:
+        if close_db:
+            db.close()
+
+
+def is_initial_admin():
+    """True only for the original setup account (never for promoted admins)."""
+    if not current_user.is_authenticated or not current_user.is_admin:
+        return False
+    return get_initial_admin_id() == current_user.id
+
+
 # ── Auth ──────────────────────────────────────────────────────────────────────
 
 class User(UserMixin):
@@ -1100,6 +1143,8 @@ def admin():
         node_url=node_mesh.get_node_url(),
         public_ip=nat.get_public_ip(),
         banned_ips=banned_ips,
+        initial_admin_id=get_initial_admin_id(db),
+        is_initial_admin=is_initial_admin(),
     )
 
 @app.route("/admin/config", methods=["GET"])
@@ -1240,6 +1285,9 @@ def admin_vps_action(vps_id, action):
 @login_required
 def admin_user_suspend(user_id):
     if not current_user.is_admin: return "Forbidden", 403
+    if user_id == get_initial_admin_id():
+        flash("The initial admin account cannot be suspended")
+        return redirect(url_for("admin"))
     reason = request.form.get("reason", "").strip()[:200]
     sshx.revoke_all_sessions(user_id=user_id, actor_id=current_user.id,
                              reason="user suspended")
@@ -1274,6 +1322,9 @@ def admin_user_delete(user_id):
     if not current_user.is_admin: return "Forbidden", 403
     if user_id == current_user.id:
         flash("Cannot delete yourself"); return redirect(url_for("admin"))
+    if user_id == get_initial_admin_id():
+        flash("The initial admin account cannot be deleted")
+        return redirect(url_for("admin"))
     sshx.revoke_all_sessions(user_id=user_id, actor_id=current_user.id,
                              reason="user deleted")
     db = get_db()
@@ -1294,12 +1345,65 @@ def admin_user_delete(user_id):
 @login_required
 def admin_user_reset_password(user_id):
     if not current_user.is_admin: return "Forbidden", 403
+    if user_id == get_initial_admin_id() and not is_initial_admin():
+        flash("Only the initial admin can reset the initial admin password")
+        return redirect(url_for("admin"))
     new_pw = generate_password()
     db = get_db()
     db.execute("UPDATE users SET password=? WHERE id=?", (generate_password_hash(new_pw), user_id))
     db.commit()
     flash(f"New password for user: {new_pw}")
     return redirect(url_for("admin"))
+
+@app.route("/admin/user/<int:user_id>/promote", methods=["POST"])
+@login_required
+def admin_user_promote(user_id):
+    """Only the original setup account may grant admin access."""
+    if not current_user.is_admin: return "Forbidden", 403
+    if not is_initial_admin():
+        flash("Only the initial admin can promote users")
+        return redirect(url_for("admin"))
+    db = get_db()
+    target = db.execute("SELECT username,is_admin FROM users WHERE id=?", (user_id,)).fetchone()
+    if not target:
+        flash("User not found")
+    elif target["is_admin"]:
+        flash(f"{target['username']} is already an admin")
+    else:
+        db.execute("UPDATE users SET is_admin=1 WHERE id=?", (user_id,))
+        db.commit()
+        _audit_log("user_promoted", target["username"])
+        flash(f"{target['username']} promoted to admin")
+    db.close()
+    return redirect(url_for("admin"))
+
+
+@app.route("/admin/user/<int:user_id>/demote", methods=["POST"])
+@login_required
+def admin_user_demote(user_id):
+    """Revoke an admin granted by the initial admin. Never touches the owner."""
+    if not current_user.is_admin: return "Forbidden", 403
+    if not is_initial_admin():
+        flash("Only the initial admin can change admin roles")
+        return redirect(url_for("admin"))
+    initial_id = get_initial_admin_id()
+    if user_id == initial_id:
+        flash("The initial admin account cannot be demoted")
+        return redirect(url_for("admin"))
+    db = get_db()
+    target = db.execute("SELECT username,is_admin FROM users WHERE id=?", (user_id,)).fetchone()
+    if not target:
+        flash("User not found")
+    elif not target["is_admin"]:
+        flash(f"{target['username']} is not an admin")
+    else:
+        db.execute("UPDATE users SET is_admin=0 WHERE id=?", (user_id,))
+        db.commit()
+        _audit_log("user_demoted", target["username"])
+        flash(f"Admin access removed from {target['username']}")
+    db.close()
+    return redirect(url_for("admin"))
+
 
 @app.route("/admin/ip/ban", methods=["POST"])
 @login_required
@@ -1385,10 +1489,11 @@ def admin_users_bulk():
     action = request.form.get("action", "")
     ids = request.form.getlist("user_ids")
     db = get_db()
+    initial_id = get_initial_admin_id(db)
     for uid in ids:
         try: uid = int(uid)
         except: continue
-        if uid == current_user.id: continue
+        if uid == current_user.id or uid == initial_id: continue
         if action in ("delete", "suspend"):
             sshx.revoke_all_sessions(user_id=uid, actor_id=current_user.id,
                                      reason=f"bulk {action}")
