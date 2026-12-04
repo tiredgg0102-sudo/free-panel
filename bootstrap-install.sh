@@ -69,32 +69,43 @@ cd "$PANEL_DIR"
 git config user.name  >/dev/null 2>&1 || git config user.name  "free-panel-installer"
 git config user.email >/dev/null 2>&1 || git config user.email "installer@localhost"
 
-# ---- fetch patch ------------------------------------------------
-patch_file="$(mktemp -t free-panel.XXXXXX.patch)"
-trap 'rm -f "$patch_file"' EXIT
-info "Downloading fix patch"
-curl -fsSL "$PANEL_PATCH_URL" -o "$patch_file"
-head -n 1 "$patch_file" | grep -q '^From ' \
-  || die "Patch download looks wrong (not a git patch). Check $PANEL_PATCH_URL"
+# ---- fixes (patch only when this branch predates them) ----------
+fixes_present() {
+  [ -f "$PANEL_DIR/anti-mine-sentinel.sh" ] \
+    && grep -q "enforce_no_qemu" "$PANEL_DIR/vps.py" 2>/dev/null
+}
 
-# ---- apply (idempotent) ----------------------------------------
-if git apply --reverse --check "$patch_file" >/dev/null 2>&1; then
-  ok "Fixes already applied — skipping patch"
+if fixes_present; then
+  ok "Fixes already present in this branch — no patch needed"
+elif [ -z "${PANEL_PATCH_URL:-}" ]; then
+  warn "PANEL_PATCH_URL is empty and fixes are missing — continuing with upstream code"
 else
-  info "Applying fixes"
-  if git am --3way "$patch_file" >/tmp/free-panel-am.log 2>&1; then
-    ok "Fixes applied via git am"
+  patch_file="$(mktemp -t free-panel.XXXXXX.patch)"
+  trap 'rm -f "$patch_file"' EXIT
+  info "Downloading fix patch"
+  curl -fsSL "$PANEL_PATCH_URL" -o "$patch_file"
+  head -n 1 "$patch_file" | grep -q '^From ' \
+    || die "Patch download looks wrong (not a git patch). Check $PANEL_PATCH_URL"
+
+  # Idempotent apply: skip if already applied, else git am with apply fallback.
+  if git apply --reverse --check "$patch_file" >/dev/null 2>&1; then
+    ok "Fixes already applied — skipping patch"
   else
-    warn "git am hit a conflict; trying git apply --3way"
-    git am --abort >/dev/null 2>&1 || true
-    if git apply --3way "$patch_file" >/tmp/free-panel-apply.log 2>&1; then
-      git add -A
-      git commit -q -m "Apply free-panel fix patch"
-      ok "Fixes applied via git apply"
+    info "Applying fixes"
+    if git am --3way "$patch_file" >/tmp/free-panel-am.log 2>&1; then
+      ok "Fixes applied via git am"
     else
-      warn "Could not apply automatically. Patch left at: $patch_file"
-      warn "See /tmp/free-panel-am.log and /tmp/free-panel-apply.log"
-      die "Manual patch needed (upstream may have moved past c85aab1)."
+      warn "git am hit a conflict; trying git apply --3way"
+      git am --abort >/dev/null 2>&1 || true
+      if git apply --3way "$patch_file" >/tmp/free-panel-apply.log 2>&1; then
+        git add -A
+        git commit -q -m "Apply free-panel fix patch"
+        ok "Fixes applied via git apply"
+      else
+        warn "Could not apply automatically. Patch left at: $patch_file"
+        warn "See /tmp/free-panel-am.log and /tmp/free-panel-apply.log"
+        die "Manual patch needed (upstream may have moved past c85aab1)."
+      fi
     fi
   fi
 fi
