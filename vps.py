@@ -1254,17 +1254,41 @@ def _sshd_config(port: int, root: str = None) -> str:
         "/etc/ssh/ssh_host_ed25519_key",
     ]
     if root:
-        existing = [
-            key for key in host_keys
-            if os.path.isfile(os.path.join(root, key.lstrip("/")))
-        ]
+        existing = []
+        for key in host_keys:
+            path = os.path.join(root, key.lstrip("/"))
+            try:
+                # Zero-byte/corrupt key files make sshd fail to load them.
+                if os.path.isfile(path) and os.path.getsize(path) > 0:
+                    existing.append(key)
+            except OSError:
+                continue
         # If nothing exists yet (fresh base build), keep all entries so the
         # keys can be generated afterwards.  Otherwise only list real keys,
-        # which prevents "Unable to load host key" warnings on hosts that
-        # cannot create an ECDSA key.
+        # which prevents "Unable to load host key" on hosts that cannot create
+        # an ECDSA key and avoids pointing sshd at a corrupt file.
         if existing:
             host_keys = existing
     host_key_lines = "\n".join(f"HostKey {key}" for key in host_keys)
+
+    # sftp-server location varies across distros/rootfs builds.  Only enable
+    # the subsystem when the binary exists; a missing subsystem should not
+    # prevent SSH login.
+    sftp_candidates = (
+        "/usr/lib/openssh/sftp-server",
+        "/usr/lib/ssh/sftp-server",
+        "/usr/libexec/sftp-server",
+        "/usr/libexec/openssh/sftp-server",
+    )
+    subsystem = ""
+    if root:
+        for cand in sftp_candidates:
+            if os.path.isfile(os.path.join(root, cand.lstrip("/"))):
+                subsystem = f"Subsystem sftp {cand}"
+                break
+    else:
+        subsystem = "Subsystem sftp /usr/lib/openssh/sftp-server"
+
     return f"""# Managed by DeupGaming panel -- do not edit
 Port {port}
 ListenAddress 0.0.0.0
@@ -1284,7 +1308,7 @@ TCPKeepAlive yes
 ClientAliveInterval 120
 ClientAliveCountMax 3
 AcceptEnv LANG LC_* TERM
-Subsystem sftp /usr/lib/openssh/sftp-server
+{subsystem}
 """
 
 
@@ -1492,24 +1516,65 @@ def _set_password(name: str, password: str) -> bool:
 _HOST_KEY_TYPES = ("rsa", "ecdsa", "ed25519")
 
 
+def _valid_host_key(path: str) -> bool:
+    try:
+        return os.path.isfile(path) and os.path.getsize(path) > 32
+    except OSError:
+        return False
+
+
 def _ensure_host_keys(name: str):
-    """Create any missing SSH host keys without touching existing ones."""
+    """Create any missing/corrupt SSH host keys without touching valid ones."""
     root = _path(name)
+    sshdir = os.path.join(root, "etc", "ssh")
+    os.makedirs(sshdir, exist_ok=True)
+
+    # Remove obviously broken key files so sshd does not try to load them.
+    for keytype in _HOST_KEY_TYPES:
+        path = os.path.join(sshdir, f"ssh_host_{keytype}_key")
+        pub = path + ".pub"
+        try:
+            if os.path.exists(path) and not _valid_host_key(path):
+                os.remove(path)
+                if os.path.exists(pub):
+                    os.remove(pub)
+        except Exception:
+            pass
+
+    # First try the guest's own ssh-keygen (matches guest OpenSSL/libc).
     _chroot_run(
         name,
-        "/usr/bin/ssh-keygen -A >/dev/null 2>&1 || true",
+        "command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -A >/dev/null 2>&1 || true",
         timeout=120,
     )
+
     for keytype in _HOST_KEY_TYPES:
-        path = os.path.join(root, "etc", "ssh", f"ssh_host_{keytype}_key")
-        if os.path.isfile(path):
+        path = os.path.join(sshdir, f"ssh_host_{keytype}_key")
+        if _valid_host_key(path):
             continue
         try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if os.path.exists(path):
+                os.remove(path)
+        except Exception:
+            pass
+        # Host ssh-keygen fallback (works when guest lacks it or keygen failed).
+        try:
             subprocess.run(
                 ["ssh-keygen", "-q", "-t", keytype, "-N", "", "-f", path],
                 capture_output=True, timeout=60,
             )
+        except Exception:
+            pass
+        if _valid_host_key(path):
+            continue
+        # Last resort: copy a key from the base rootfs if one exists.
+        try:
+            base = os.path.join(BASE_ROOT, "etc", "ssh", f"ssh_host_{keytype}_key")
+            base_pub = base + ".pub"
+            if _valid_host_key(base):
+                shutil.copy2(base, path)
+                if os.path.isfile(base_pub):
+                    shutil.copy2(base_pub, path + ".pub")
         except Exception:
             pass
 
@@ -1518,6 +1583,123 @@ def _gen_host_keys(name: str):
     _chroot_run(name, "rm -f /etc/ssh/ssh_host_* >/dev/null 2>&1 || true",
                 timeout=30)
     _ensure_host_keys(name)
+
+
+def _ensure_sshd_prereqs(name: str):
+    """Create the small runtime pieces sshd needs inside an existing VPS."""
+    root = _path(name)
+    for rel in ("etc/ssh", "run/sshd", "var/empty"):
+        try:
+            os.makedirs(os.path.join(root, rel), exist_ok=True)
+        except Exception:
+            pass
+    for rel in ("run", "run/sshd", "var/empty", "etc/ssh"):
+        try:
+            os.chmod(os.path.join(root, rel), 0o755)
+        except Exception:
+            pass
+
+    # Old/minimal rootfs copies sometimes lack the privilege-separation user.
+    etc = os.path.join(root, "etc")
+    entries = {
+        "passwd": "sshd:x:107:65534::/run/sshd:/usr/sbin/nologin\n",
+        "group": "sshd:x:107:\n",
+        "shadow": "sshd:*:19000:0:99999:7:::\n",
+    }
+    for filename, line in entries.items():
+        path = os.path.join(etc, filename)
+        try:
+            if not os.path.exists(path):
+                with open(path, "w", encoding="utf-8"):
+                    pass
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+            if not any(l.startswith("sshd:") for l in lines):
+                with open(path, "a", encoding="utf-8") as f:
+                    f.write(line)
+            os.chmod(path, 0o640 if filename == "shadow" else 0o644)
+        except Exception:
+            pass
+
+
+def _port_has_listener(port: int | str) -> bool:
+    """True when something is listening on the host's TCP port.
+
+    Returns False only when the port state could be inspected and no listener
+    was found.  If /proc/net/tcp* cannot be read (restricted container), return
+    True so callers fall back to process-liveness instead of a false negative.
+    """
+    try:
+        port = int(port)
+    except (TypeError, ValueError):
+        return False
+    if not 0 < port < 65536:
+        return False
+    target = f"{port:04X}"
+    saw_table = False
+    for path in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                saw_table = True
+                next(f, None)
+                for line in f:
+                    parts = line.split()
+                    if len(parts) < 4 or parts[3] != "0A":
+                        continue
+                    local_port = parts[1].rsplit(":", 1)[-1].upper()
+                    if local_port == target:
+                        return True
+        except Exception:
+            continue
+    return False if saw_table else True
+
+
+def _sshd_test(name: str, port: int) -> tuple[bool, str]:
+    """Run sshd -t inside the VPS root and return a short, useful error."""
+    root = _path(name)
+    try:
+        res = subprocess.run(
+            ["chroot", root, "/usr/sbin/sshd", "-t",
+             "-o", f"Port={int(port)}", "-o", "PidFile=/run/sshd.pid"],
+            capture_output=True, text=True, timeout=30, env=CHROOT_ENV,
+        )
+    except FileNotFoundError:
+        return False, "the host is missing the 'chroot' command"
+    except Exception as e:
+        return False, str(e)
+    if res.returncode == 0:
+        return True, ""
+    lines = [
+        line.strip() for line in (res.stderr or res.stdout or "").splitlines()
+        if line.strip() and not line.strip().startswith("debug")
+    ]
+    return False, lines[-1] if lines else f"sshd configuration check exited {res.returncode}"
+
+
+def _friendly_ssh_error(detail: str, logpath: str) -> str:
+    """Plain-language Start error; technical output stays in the VPS log."""
+    text = (detail or "").lower()
+    if "unable to load host key" in text:
+        return ("The VPS SSH keys were damaged and could not be loaded. "
+                "The panel tried to repair them; please press Start again. "
+                f"Details: {logpath}")
+    if "missing privilege separation directory" in text or "bad owner" in text:
+        return ("The VPS runtime was incomplete. The panel repaired it; "
+                "please press Start again. "
+                f"Details: {logpath}")
+    if "address already in use" in text:
+        return ("This VPS's SSH port is already in use on the host, so SSH "
+                "cannot start. Ask the panel operator to assign a new port. "
+                f"Details: {logpath}")
+    if "bad configuration option" in text or "bad line" in text:
+        return ("The VPS SSH configuration was invalid. The panel rewrote it; "
+                "please press Start again. "
+                f"Details: {logpath}")
+    if "permission denied" in text:
+        return ("The VPS root filesystem has incorrect permissions. Run "
+                "'panel --repair' on the host, then press Start again. "
+                f"Details: {logpath}")
+    return f"sshd could not start ({detail or 'unknown error'}). Details: {logpath}"
 
 
 def _setup_guest_identity(name: str):
@@ -1576,36 +1758,76 @@ def _log_tail(path: str, lines: int = 8) -> str:
 def _start_sshd(name: str, port: int) -> tuple[bool, str]:
     root = _path(name)
     meta = _load_meta(name) or {}
+    port = int(port)
     if meta.get("port") != port:
-        meta["port"] = int(port)
+        meta["port"] = port
         _save_meta(name, meta)
 
-    # already healthy on the right port -> nothing to do (keeps live sessions)
-    if _sshd_running(name) and _configured_port(name) == int(port):
+    logpath = os.path.join(LOG_DIR, name + ".log")
+    os.makedirs(LOG_DIR, exist_ok=True)
+
+    def logline(text: str):
+        try:
+            with open(logpath, "a", encoding="utf-8", errors="replace") as f:
+                f.write(text.rstrip() + "\n")
+        except Exception:
+            pass
+
+    logline(f"\n--- start {time.strftime('%Y-%m-%d %H:%M:%S')} port {port} ---")
+
+    # Already healthy on the right port -> nothing to do (keeps live sessions).
+    # A process without a real listener is not healthy.
+    if (_sshd_running(name) and _configured_port(name) == port
+            and _port_has_listener(port)):
         meta["state"] = "running"
         _save_meta(name, meta)
         return True, ""
+    if _sshd_running(name) and not _port_has_listener(port):
+        logline("existing sshd process has no listener on the assigned port; restarting")
 
+    # Repair every prerequisite that differs between old rootfs copies.
     _ensure_host_keys(name)
+    _ensure_sshd_prereqs(name)
     _write_sshd_config(name, port)
     _prepare_runtime(name)
 
     sshd = os.path.join(root, "usr", "sbin", "sshd")
     if not os.path.isfile(sshd):
+        # Repair old/broken rootfs copies from the shared base image when possible.
+        base_sshd = os.path.join(BASE_ROOT, "usr", "sbin", "sshd")
+        if os.path.isfile(base_sshd):
+            try:
+                shutil.copy2(base_sshd, sshd)
+                os.chmod(sshd, 0o755)
+                logline("repaired missing /usr/sbin/sshd from base rootfs")
+            except Exception as e:
+                logline(f"could not copy sshd from base rootfs: {e}")
+    if not os.path.isfile(sshd):
         return False, (
-            f"sshd is missing from the VPS rootfs (base image incomplete). "
-            f"Rebuild the base rootfs: panel -> 3) Update panel"
+            "sshd is missing from the VPS rootfs (base image incomplete). "
+            "Run 'panel --repair' on the host, then press Start again."
         )
 
-    # stop a stale daemon first
+    # Stop a stale daemon first.
     _kill_all(name)
-    _wait_gone(name, 5)
+    if not _wait_gone(name, 5):
+        return False, ("The previous SSH process did not stop. Press Stop, wait "
+                       "a few seconds, then press Start again.")
+    try:
+        os.remove(os.path.join(root, "run", "sshd.pid"))
+    except OSError:
+        pass
 
-    logpath = os.path.join(LOG_DIR, name + ".log")
-    os.makedirs(LOG_DIR, exist_ok=True)
+    # Validate the rewritten config before daemonising.  This catches bad/incomplete
+    # host keys and missing privilege-separation dirs with a useful message.
+    test_ok, test_detail = _sshd_test(name, port)
+    if not test_ok:
+        logline(f"sshd -t failed: {test_detail}")
+        return False, _friendly_ssh_error(test_detail, logpath)
+
     try:
         with open(logpath, "ab") as log:
-            log.write(f"\n--- start {time.strftime('%Y-%m-%d %H:%M:%S')} port {port} ---\n".encode())
+            log.write(f"launching sshd with -p {port}\n".encode())
             log.flush()
             res = subprocess.run(
                 ["chroot", root, "/usr/sbin/sshd", "-p", str(port),
@@ -1614,27 +1836,29 @@ def _start_sshd(name: str, port: int) -> tuple[bool, str]:
                 stdout=log, stderr=log, timeout=60, env=CHROOT_ENV,
             )
     except FileNotFoundError:
-        return False, "chroot command not found — is the host missing coreutils?"
+        return False, "the host is missing the 'chroot' command; run 'panel --repair'"
     except Exception as e:
         return False, f"sshd launch failed: {e}"
 
     if res.returncode != 0:
         tail = _log_tail(logpath)
-        detail = f": {tail}" if tail else f" (see {logpath})"
-        return False, f"sshd exited with {res.returncode}{detail}"
+        detail = f"sshd exited with {res.returncode}: {tail}"
+        return False, _friendly_ssh_error(detail, logpath)
 
-    # wait for the daemon
+    # Wait for both the daemon and a real listening socket.
     for _ in range(40):
         time.sleep(0.25)
         pid = _sshd_master_pid(name)
-        if pid:
+        if pid and _port_has_listener(port):
             meta = _load_meta(name) or {}
             meta["state"] = "running"
             meta["sshd_pid"] = pid
             _save_meta(name, meta)
             return True, ""
     tail = _log_tail(logpath, 10)
-    return False, f"sshd did not stay up: {tail}"
+    return False, _friendly_ssh_error(
+        f"sshd did not stay up or did not listen on port {port}: {tail}", logpath
+    )
 
 
 # ── create / destroy ────────────────────────────────────────────────────────
@@ -1904,14 +2128,24 @@ def get_vps_status(container_id: str) -> dict:
     meta = _load_meta(container_id)
     if not meta and not os.path.isdir(_path(container_id)):
         return {"status": "not_found"}
-    pids = _vps_pids(container_id)
-    if not pids:
-        state = "stopped"
-    elif meta and meta.get("state") == "suspended":
-        state = "frozen"
-    else:
-        state = "running"
-    return {"status": state, "name": container_id}
+    if meta and meta.get("state") == "suspended" and _vps_pids(container_id):
+        return {"status": "frozen", "name": container_id}
+
+    port = meta.get("port") if meta else None
+    pid = _sshd_master_pid(container_id)
+    if pid:
+        # A live daemon that is not listening is not a usable "running" VPS.
+        if port and not _port_has_listener(port):
+            return {"status": "stopped", "name": container_id}
+        return {"status": "running", "name": container_id}
+
+    # Fallback for unusual roots: any live process in the VPS still means it
+    # is not cleanly stopped (used by stop/kill logic and legacy states).
+    if _vps_pids(container_id):
+        if port and not _port_has_listener(port):
+            return {"status": "stopped", "name": container_id}
+        return {"status": "running", "name": container_id}
+    return {"status": "stopped", "name": container_id}
 
 
 def sync_status(container_id: str, db_status: str) -> str:

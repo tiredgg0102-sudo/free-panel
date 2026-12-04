@@ -32,12 +32,14 @@ class VpsStatusFallbackTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _status(self, cmdline, pids=None, meta_state="running"):
+    def _status(self, cmdline, pids=None, meta_state="running",
+                listener=True):
+        meta = {"state": meta_state, "port": PORT}
         with mock.patch.object(vps, "_path", return_value=self.root), \
              mock.patch.object(vps, "_pids_in", return_value=pids or []), \
-             mock.patch.object(vps, "_load_meta",
-                               return_value={"state": meta_state}), \
+             mock.patch.object(vps, "_load_meta", return_value=meta), \
              mock.patch.object(vps, "_proc_cmdline", return_value=cmdline), \
+             mock.patch.object(vps, "_port_has_listener", return_value=listener), \
              mock.patch.object(vps.os, "kill", return_value=None):
             return vps.get_vps_status(NAME)["status"]
 
@@ -57,6 +59,12 @@ class VpsStatusFallbackTests(unittest.TestCase):
     def test_pidfile_for_a_different_port_is_ignored(self):
         self.assertEqual(
             self._status(["/usr/sbin/sshd", "-p", "10099"]),
+            "stopped",
+        )
+
+    def test_live_sshd_without_listener_is_not_reported_running(self):
+        self.assertEqual(
+            self._status(["/usr/sbin/sshd", "-p", str(PORT)], listener=False),
             "stopped",
         )
 
