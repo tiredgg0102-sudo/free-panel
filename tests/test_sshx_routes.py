@@ -57,6 +57,7 @@ class SSHXRouteTests(unittest.TestCase):
             p.start()
         os.makedirs(vps_mod.META_DIR, exist_ok=True)
 
+        self._orig_get_db = app_mod.get_db
         app_mod.get_db = self.get_db
         self._create_db()
         self._create_vps("vps-route-alice", 1, 1, 11001)
@@ -68,6 +69,7 @@ class SSHXRouteTests(unittest.TestCase):
     def tearDown(self):
         for p in reversed(self.patches):
             p.stop()
+        app_mod.get_db = self._orig_get_db
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def get_db(self):

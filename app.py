@@ -20,7 +20,7 @@ from vps import (
     get_container_stats, build_logs_stream,
     can_create_vps, can_allocate_disk, MAX_VPS_PER_NODE,
     get_host_capacity, start_vps, stop_vps, reinstall_vps,
-    sync_status, list_files, read_file_b64, write_file_b64,
+    sync_status, get_vps_status, list_files, read_file_b64, write_file_b64,
     delete_file, create_directory, exec_command,
     get_free_vps_cpu, get_free_vps_ram, get_free_vps_disk,
     kvm_available, set_kvm_enabled,
@@ -532,6 +532,16 @@ def dashboard():
             db.execute("UPDATE vps SET status=? WHERE id=?", (real, vps["id"]))
             db.commit()
             vps = db.execute("SELECT * FROM vps WHERE id=?", (vps["id"],)).fetchone()
+            # The sidebar renders all_vps, not just the selected row.  Refresh
+            # it too, otherwise the header and the list can disagree.
+            all_vps = db.execute(
+                "SELECT * FROM vps WHERE user_id=? ORDER BY created_at ASC",
+                (current_user.id,)
+            ).fetchall()
+            if current_user.is_admin and all(
+                v["id"] != vps["id"] for v in all_vps
+            ):
+                all_vps = [vps] + list(all_vps)
 
     nat_info = nat.get_nat_rule(db, vps["id"]) if vps else None
     queue_pos = queue.get_position(vps["id"]) if vps and vps["status"] in ("queued","creating") else 0
@@ -683,6 +693,19 @@ def _overflow_build_worker(vps_id, user_id, ip, peer_url, peer_secret):
     db.commit(); db.close()
 
 
+def _settle_vps_state(container_id: str) -> str:
+    """Return the real power state after a build, starting sshd if needed."""
+    try:
+        state = get_vps_status(container_id).get("status")
+        if state == "running":
+            return "running"
+        result = start_vps(container_id)
+        return "running" if not result.get("error") else "stopped"
+    except Exception as e:
+        print(f"[BUILD] state check failed for {container_id}: {e}")
+        return "stopped"
+
+
 def _build_vps(vps_id: int, user_id: int):
     """Queue worker — builds container then provisions NAT."""
     db = get_db()
@@ -708,8 +731,8 @@ def _build_vps(vps_id: int, user_id: int):
             db = get_db()
 
         db.execute(
-            "UPDATE vps SET container_id=?,ssh_command=?,status='running' WHERE id=?",
-            (cid, ssh_str, vps_id)
+            "UPDATE vps SET container_id=?,ssh_command=?,status=? WHERE id=?",
+            (cid, ssh_str, _settle_vps_state(cid), vps_id)
         )
         db.commit(); db.close()
     except Exception as e:
@@ -740,8 +763,8 @@ def _build_vps_custom(vps_id, user_id, cpu, ram_mb, disk_gb, kvm=False):
             ssh_str = ssh or "__terminal_only__"
             db = get_db()
         db.execute(
-            "UPDATE vps SET container_id=?,ssh_command=?,status='running',kvm_enabled=? WHERE id=?",
-            (cid, ssh_str, int(kvm), vps_id)
+            "UPDATE vps SET container_id=?,ssh_command=?,status=?,kvm_enabled=? WHERE id=?",
+            (cid, ssh_str, _settle_vps_state(cid), int(kvm), vps_id)
         )
         db.commit(); db.close()
     except Exception as e:
@@ -935,18 +958,29 @@ def vps_power(vps_id, action):
         flash("Please wait before retrying."); return redirect(url_for("dashboard", vps_id=vps_id))
     _last_power_action[vps_id] = time.time()
     if action == "start":
-        start_vps(vps["container_id"])
-        db.execute("UPDATE vps SET status='running' WHERE id=?", (vps_id,)); db.commit()
-        # Reapply NAT rules (container IP may have changed)
-        try:
-            nat.refresh_nat_rules(db, vps_id, wait_tries=10)
-        except Exception as e:
-            print(f"[NAT] refresh on start failed: {e}")
-        flash("VPS started")
+        result = start_vps(vps["container_id"])
+        if result.get("error"):
+            # Never claim success when the backend did not actually start.
+            db.execute("UPDATE vps SET status='stopped' WHERE id=?", (vps_id,))
+            db.commit()
+            flash(f"VPS did not start: {result['error']}")
+        else:
+            db.execute("UPDATE vps SET status='running' WHERE id=?", (vps_id,))
+            db.commit()
+            # Reapply NAT rules (container IP may have changed)
+            try:
+                nat.refresh_nat_rules(db, vps_id, wait_tries=10)
+            except Exception as e:
+                print(f"[NAT] refresh on start failed: {e}")
+            flash("VPS started")
     elif action == "stop":
         stop_vps(vps["container_id"])
-        db.execute("UPDATE vps SET status='stopped' WHERE id=?", (vps_id,)); db.commit()
-        flash("VPS stopped")
+        real = get_vps_status(vps["container_id"]).get("status")
+        db.execute("UPDATE vps SET status=? WHERE id=?",
+                   ("stopped" if real in ("stopped", "not_found") else real, vps_id))
+        db.commit()
+        flash("VPS stopped" if real in ("stopped", "not_found")
+              else f"VPS did not stop cleanly ({real})")
     elif action == "reinstall":
         db.execute("UPDATE vps SET status='creating',ssh_command=NULL WHERE id=?", (vps_id,)); db.commit()
         kvm = bool(vps["kvm_enabled"]) if "kvm_enabled" in vps.keys() else False
@@ -1253,8 +1287,11 @@ def admin_vps_action(vps_id, action):
         suspend_vps(vps["container_id"])
         db.execute("UPDATE vps SET status='suspended' WHERE id=?", (vps_id,))
     elif action == "unsuspend":
-        unsuspend_vps(vps["container_id"])
-        db.execute("UPDATE vps SET status='running' WHERE id=?", (vps_id,))
+        result = unsuspend_vps(vps["container_id"])
+        real = "stopped" if result.get("error") else get_vps_status(vps["container_id"]).get("status", "stopped")
+        db.execute("UPDATE vps SET status=? WHERE id=?", (real, vps_id))
+        if result.get("error"):
+            flash(f"VPS did not resume: {result['error']}")
         # Reapply NAT
         try:
             nat.refresh_nat_rules(db, vps_id, wait_tries=10)

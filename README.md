@@ -20,7 +20,7 @@ cgroups.
 On a fresh Debian 12 / Ubuntu 22.04+ VPS:
 
 ```bash
-git clone https://github.com/rgdevil54321-afk/free-panel.git
+git clone https://github.com/tiredgg0102-sudo/free-panel.git
 cd free-panel
 bash install.sh
 ```
@@ -86,7 +86,13 @@ never overwritten.
 - Extra ports (`11000–19999`) are recorded for display; users can bind them
   directly from inside their VPS.
 - `start` / `stop` / `suspend` start, kill or `SIGSTOP` every process whose
-  `/proc/<pid>/root` is that VPS directory.
+  `/proc/<pid>/root` is that VPS directory, plus the jailed `sshd` pidfile and
+  its process tree. The pidfile fallback keeps status and stop/start correct on
+  LXC/PRoot hosts where `/proc/<pid>/root` is hidden.
+- `start` verifies that `sshd` actually reached the running state. If it did
+  not, the panel reports the real error instead of marking the VPS as running.
+- If the host blocks `mknod` (common in unprivileged LXC), the panel binds the
+  host's `/dev/null`, `/dev/urandom`, ... into the jail so `sshd` can start.
 - `destroy` kills the processes, unmounts `/proc` and `/dev/pts`, then deletes
   the directory and metadata.
 - Panel restarts keep VPSes alive (`KillMode=process` in the unit), and
@@ -184,6 +190,8 @@ Common causes:
 
 | Symptom | Fix |
 | --- | --- |
+| VPS says “stopped” right after Start | The panel now shows the real `sshd` error. Check `tail -n 50 /var/lib/deup-vps/logs/vps-*.log`. |
+| VPS will not start on an LXC host | Re-run `panel --install`/`--repair` and confirm “Chroot support: yes”. If it is NO, enable `CAP_SYS_CHROOT` or use a privileged LXC profile. Device-node warnings are handled automatically by binding host `/dev` nodes. |
 | Port already used | `panel` → 10) Change panel port |
 | `VPS rootfs is not ready` | `panel` → 3) Update panel (rebuilds the base rootfs) |
 | Base rootfs build failed | check internet; `apt-get install -y debootstrap`; retry |

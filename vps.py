@@ -194,13 +194,122 @@ def _pids_in(name: str) -> list[int]:
     return pids
 
 
+def _proc_cmdline(pid: int) -> list:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            raw = f.read()
+    except OSError:
+        return []
+    return [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+
+
+def _pid_is_sshd(pid: int) -> bool:
+    argv = _proc_cmdline(pid)
+    return bool(argv) and os.path.basename(argv[0]).startswith("sshd")
+
+
+def _sshd_master_pid(name: str):
+    """Return the verified sshd master PID for a VPS, if it is alive.
+
+    ``/proc/<pid>/root`` is the strongest signal, but it is not reliable in
+    LXC/PRoot setups: the runtime may hide the namespace root or report the
+    container root instead of the chroot.  The sshd pidfile works everywhere,
+    so it is checked as well, with the command line (and ``-p`` port when
+    present) verified to avoid PID-reuse false positives.
+    """
+    port = _configured_port(name)
+    candidates = []
+    pid = _sshd_pid(name)
+    if pid:
+        candidates.append(pid)
+    candidates.extend(_pids_in(name))
+    seen = set()
+    for pid in candidates:
+        if not pid or pid in seen:
+            continue
+        seen.add(pid)
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            continue
+        if not _pid_is_sshd(pid):
+            continue
+        if port:
+            argv = _proc_cmdline(pid)
+            cmd_port = None
+            for i, arg in enumerate(argv):
+                if arg == "-p" and i + 1 < len(argv):
+                    cmd_port = argv[i + 1]
+                    break
+                if arg.startswith("-p") and arg[2:].isdigit():
+                    cmd_port = arg[2:]
+                    break
+            if cmd_port and cmd_port.isdigit() and int(cmd_port) != int(port):
+                continue
+        return pid
+    return None
+
+
+def _child_pids(pid: int) -> list[int]:
+    children = []
+    try:
+        entries = os.listdir("/proc")
+    except Exception:
+        return children
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat", "r", errors="replace") as f:
+                data = f.read()
+        except OSError:
+            continue
+        # The comm field can contain spaces and parentheses, so split after
+        # the final ')' -> fields: state ppid ...
+        try:
+            rest = data.rsplit(")", 1)[1].split()
+            ppid = int(rest[1])
+        except (IndexError, ValueError):
+            continue
+        if ppid == pid:
+            children.append(int(entry))
+    return children
+
+
+def _process_tree(pid: int) -> set:
+    tree = set()
+    stack = [pid]
+    while stack:
+        current = stack.pop()
+        if current in tree:
+            continue
+        tree.add(current)
+        stack.extend(_child_pids(current))
+    return tree
+
+
+def _vps_pids(name: str) -> list[int]:
+    """All processes that belong to this VPS.
+
+    ``/proc/<pid>/root`` is the primary signal, but the sshd pidfile and its
+    process tree are used as a fallback so start/stop/status keeps working on
+    hosts where the chroot root is not visible through /proc (LXC, PRoot).
+    """
+    pids = set(_pids_in(name))
+    master = _sshd_master_pid(name)
+    if master:
+        pids.add(master)
+        pids.update(_process_tree(master))
+    return sorted(pids)
+
+
 _SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 _SIGSTOP = getattr(signal, "SIGSTOP", signal.SIGTERM)
 _SIGCONT = getattr(signal, "SIGCONT", signal.SIGTERM)
 
 
 def _kill_all(name: str, sig=_SIGKILL):
-    for pid in _pids_in(name):
+    for pid in _vps_pids(name):
         try:
             os.kill(pid, sig)
         except OSError:
@@ -210,10 +319,10 @@ def _kill_all(name: str, sig=_SIGKILL):
 def _wait_gone(name: str, timeout: float = 8.0) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if not _pids_in(name):
+        if not _vps_pids(name):
             return True
         time.sleep(0.25)
-    return not _pids_in(name)
+    return not _vps_pids(name)
 
 
 # ── mount helpers (best effort) ─────────────────────────────────────────────
@@ -278,7 +387,7 @@ def _umount(target: str):
         pass
 
 
-def _mkdir_devices(root: str):
+def _mkdir_devices(root: str, bind_fallback: bool = False):
     devs = {
         "null":   (1, 3),
         "zero":   (1, 5),
@@ -291,12 +400,26 @@ def _mkdir_devices(root: str):
     for name, (major, minor) in devs.items():
         p = os.path.join(devdir, name)
         if os.path.exists(p):
+            if not bind_fallback:
+                continue
+            try:
+                if statmod.S_ISCHR(os.stat(p).st_mode):
+                    continue
+            except OSError:
+                continue
+            # A previous bind left a regular-file placeholder behind after
+            # umount (or a partial attempt did).  Re-bind it.
+            _bind_device_node(name, p)
             continue
         try:
             os.mknod(p, 0o666 | statmod.S_IFCHR, os.makedev(major, minor))
             os.chmod(p, 0o666)
         except Exception:
-            pass
+            # Unprivileged LXC containers often block mknod even though the
+            # host device nodes are available.  Binding the host node gives
+            # sshd a working /dev/null, /dev/urandom, ... without extra caps.
+            if bind_fallback:
+                _bind_device_node(name, p)
     # /dev/ptmx -- prefer the devpts-provided node, fall back to c 5:2
     ptmx = os.path.join(devdir, "ptmx")
     if not os.path.lexists(ptmx):
@@ -327,6 +450,28 @@ def _mkdir_devices(root: str):
             os.symlink(target, p)
         except Exception:
             pass
+
+
+def _bind_device_node(name: str, target: str) -> bool:
+    """Bind a host device node over an empty file (mknod-less hosts)."""
+    source = os.path.join("/dev", name)
+    if not os.path.exists(source):
+        return False
+    created = False
+    try:
+        if not os.path.exists(target):
+            with open(target, "a"):
+                pass
+            created = True
+    except Exception:
+        return False
+    ok = _mount_bind(source, target)
+    if not ok and created:
+        try:
+            os.remove(target)
+        except Exception:
+            pass
+    return ok
 
 
 # A chroot shares the host kernel, so guest tools such as neofetch/free read
@@ -498,8 +643,7 @@ def _prepare_runtime(name: str) -> dict:
             os.makedirs(os.path.join(root, sub), exist_ok=True)
         except Exception:
             pass
-    _mkdir_devices(root)
-    _mkdir_devices(root)
+    _mkdir_devices(root, bind_fallback=True)
 
     # NEVER bind-mount the host's /dev/pts or /dev/shm into a VPS.  Host PTYs
     # are a well-known chroot escape / session-hijacking path.  Each VPS gets
@@ -554,6 +698,9 @@ def _teardown_runtime(name: str):
     _umount(os.path.join(root, "proc", "cpuinfo"))
     for sub in ("proc", "dev/shm", "dev/pts", "sys"):
         _umount(os.path.join(root, sub))
+    # Device nodes that were bind-mounted as an mknod fallback.
+    for dev in ("null", "zero", "full", "random", "urandom", "tty"):
+        _umount(os.path.join(root, "dev", dev))
 
 
 # ── chroot exec ─────────────────────────────────────────────────────────────
@@ -1100,14 +1247,29 @@ def _finalize_base(root: str):
         print(f"[base] resource shims failed: {e}")
 
 
-def _sshd_config(port: int) -> str:
+def _sshd_config(port: int, root: str = None) -> str:
+    host_keys = [
+        "/etc/ssh/ssh_host_rsa_key",
+        "/etc/ssh/ssh_host_ecdsa_key",
+        "/etc/ssh/ssh_host_ed25519_key",
+    ]
+    if root:
+        existing = [
+            key for key in host_keys
+            if os.path.isfile(os.path.join(root, key.lstrip("/")))
+        ]
+        # If nothing exists yet (fresh base build), keep all entries so the
+        # keys can be generated afterwards.  Otherwise only list real keys,
+        # which prevents "Unable to load host key" warnings on hosts that
+        # cannot create an ECDSA key.
+        if existing:
+            host_keys = existing
+    host_key_lines = "\n".join(f"HostKey {key}" for key in host_keys)
     return f"""# Managed by DeupGaming panel -- do not edit
 Port {port}
 ListenAddress 0.0.0.0
 Protocol 2
-HostKey /etc/ssh/ssh_host_rsa_key
-HostKey /etc/ssh/ssh_host_ecdsa_key
-HostKey /etc/ssh/ssh_host_ed25519_key
+{host_key_lines}
 PermitRootLogin yes
 PubkeyAuthentication yes
 PasswordAuthentication yes
@@ -1272,7 +1434,7 @@ def _write_sshd_config(name: str, port: int = 22):
     cfgdir = os.path.join(root, "etc", "ssh")
     os.makedirs(cfgdir, exist_ok=True)
     with open(os.path.join(cfgdir, "sshd_config"), "w", encoding="utf-8") as f:
-        f.write(_sshd_config(port))
+        f.write(_sshd_config(port, root))
     os.makedirs(os.path.join(root, "run", "sshd"), exist_ok=True)
     os.makedirs(os.path.join(root, "var", "empty"), exist_ok=True)
     try:
@@ -1327,12 +1489,18 @@ def _set_password(name: str, password: str) -> bool:
         return False
 
 
-def _gen_host_keys(name: str):
+_HOST_KEY_TYPES = ("rsa", "ecdsa", "ed25519")
+
+
+def _ensure_host_keys(name: str):
+    """Create any missing SSH host keys without touching existing ones."""
     root = _path(name)
-    _chroot_run(name, "rm -f /etc/ssh/ssh_host_*; /usr/bin/ssh-keygen -A >/dev/null 2>&1 || true",
-                timeout=120)
-    # fallback: generate on the host if the guest image has no ssh-keygen
-    for keytype in ("rsa", "ed25519"):
+    _chroot_run(
+        name,
+        "/usr/bin/ssh-keygen -A >/dev/null 2>&1 || true",
+        timeout=120,
+    )
+    for keytype in _HOST_KEY_TYPES:
         path = os.path.join(root, "etc", "ssh", f"ssh_host_{keytype}_key")
         if os.path.isfile(path):
             continue
@@ -1344,6 +1512,12 @@ def _gen_host_keys(name: str):
             )
         except Exception:
             pass
+
+
+def _gen_host_keys(name: str):
+    _chroot_run(name, "rm -f /etc/ssh/ssh_host_* >/dev/null 2>&1 || true",
+                timeout=30)
+    _ensure_host_keys(name)
 
 
 def _setup_guest_identity(name: str):
@@ -1375,14 +1549,7 @@ def _sshd_pid(name: str) -> int | None:
 
 
 def _sshd_running(name: str) -> bool:
-    pid = _sshd_pid(name)
-    if pid:
-        try:
-            os.kill(pid, 0)
-            return True
-        except OSError:
-            pass
-    return bool(_pids_in(name))
+    return _sshd_master_pid(name) is not None
 
 
 def _configured_port(name: str) -> int | None:
@@ -1398,6 +1565,14 @@ def _configured_port(name: str) -> int | None:
     return None
 
 
+def _log_tail(path: str, lines: int = 8) -> str:
+    try:
+        with open(path, "r", errors="replace") as f:
+            return "".join(f.readlines()[-lines:]).strip()
+    except Exception:
+        return ""
+
+
 def _start_sshd(name: str, port: int) -> tuple[bool, str]:
     root = _path(name)
     meta = _load_meta(name) or {}
@@ -1411,6 +1586,7 @@ def _start_sshd(name: str, port: int) -> tuple[bool, str]:
         _save_meta(name, meta)
         return True, ""
 
+    _ensure_host_keys(name)
     _write_sshd_config(name, port)
     _prepare_runtime(name)
 
@@ -1443,38 +1619,22 @@ def _start_sshd(name: str, port: int) -> tuple[bool, str]:
         return False, f"sshd launch failed: {e}"
 
     if res.returncode != 0:
-        return False, f"sshd exited with {res.returncode} (see {logpath})"
+        tail = _log_tail(logpath)
+        detail = f": {tail}" if tail else f" (see {logpath})"
+        return False, f"sshd exited with {res.returncode}{detail}"
 
     # wait for the daemon
     for _ in range(40):
         time.sleep(0.25)
-        pid = _sshd_pid(name)
-        if pid and _pid_alive(pid):
+        pid = _sshd_master_pid(name)
+        if pid:
             meta = _load_meta(name) or {}
             meta["state"] = "running"
             meta["sshd_pid"] = pid
             _save_meta(name, meta)
             return True, ""
-        if _pids_in(name):
-            meta = _load_meta(name) or {}
-            meta["state"] = "running"
-            _save_meta(name, meta)
-            return True, ""
-    tail = ""
-    try:
-        with open(logpath, "r", errors="replace") as f:
-            tail = "".join(f.readlines()[-10:])
-    except Exception:
-        pass
-    return False, f"sshd did not stay up: {tail.strip()}"
-
-
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
+    tail = _log_tail(logpath, 10)
+    return False, f"sshd did not stay up: {tail}"
 
 
 # ── create / destroy ────────────────────────────────────────────────────────
@@ -1679,6 +1839,15 @@ def start_vps(container_id: str) -> dict:
     ok, err = _start_sshd(container_id, int(port))
     if not ok:
         return {"error": err}
+    # Trust the backend, not the launch exit code: sshd can fork and die, or
+    # run without a usable listener.  The caller must not mark the VPS running
+    # unless it is actually running.
+    state = get_vps_status(container_id).get("status")
+    if state != "running":
+        meta["state"] = "stopped"
+        _save_meta(container_id, meta)
+        return {"error": "sshd did not stay running — open the VPS logs "
+                         f"({os.path.join(LOG_DIR, container_id + '.log')}) for details."}
     meta["state"] = "running"
     _save_meta(container_id, meta)
     return {"status": "started"}
@@ -1700,7 +1869,7 @@ def suspend_vps(container_id: str) -> dict:
     meta = _load_meta(container_id)
     if not meta:
         return {"error": "not found"}
-    pids = _pids_in(container_id)
+    pids = _vps_pids(container_id)
     if not pids:
         stop_vps(container_id)
         return {"status": "suspended"}
@@ -1718,7 +1887,7 @@ def unsuspend_vps(container_id: str) -> dict:
     meta = _load_meta(container_id)
     if not meta:
         return {"error": "not found"}
-    pids = _pids_in(container_id)
+    pids = _vps_pids(container_id)
     if not pids:
         return start_vps(container_id)
     for pid in pids:
@@ -1735,7 +1904,7 @@ def get_vps_status(container_id: str) -> dict:
     meta = _load_meta(container_id)
     if not meta and not os.path.isdir(_path(container_id)):
         return {"status": "not_found"}
-    pids = _pids_in(container_id)
+    pids = _vps_pids(container_id)
     if not pids:
         state = "stopped"
     elif meta and meta.get("state") == "suspended":
@@ -1795,7 +1964,7 @@ def get_container_stats(container_id: str, created_at: int = None) -> dict:
         raise RuntimeError("VPS not found")
 
     meta = _load_meta(container_id) or {}
-    pids = _pids_in(container_id)
+    pids = _vps_pids(container_id)
 
     ticks = 0
     rss_pages = 0

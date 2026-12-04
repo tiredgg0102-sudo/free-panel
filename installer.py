@@ -1153,6 +1153,45 @@ class VPSBackendBuilder:
         except Exception:
             pass
 
+        # Chroot capability probe.  An LXC guest usually has CAP_SYS_CHROOT,
+        # but some hardened/unprivileged profiles drop it; without it the
+        # panel can create rootfs copies but never start a VPS.
+        try:
+            result = subprocess.run(
+                ["chroot", "/", "/bin/true"],
+                capture_output=True, timeout=15
+            )
+            if result.returncode == 0:
+                UI.ok("Chroot support: yes")
+                self.log.info("Chroot support: yes")
+            else:
+                msg = ("Chroot support: NO — VPS start will fail. Enable "
+                       "CAP_SYS_CHROOT (or use a privileged LXC profile).")
+                UI.err(msg)
+                self.log.error(msg)
+        except FileNotFoundError:
+            msg = "Chroot support: NO — the 'chroot' command is missing."
+            UI.err(msg)
+            self.log.error(msg)
+        except Exception:
+            UI.warn("Chroot support: unknown")
+
+        # Device-node probe.  Unprivileged LXC often blocks mknod; vps.py then
+        # binds the host's /dev nodes instead, so this is a warning, not fatal.
+        dtest = os.path.join(self.chroot_root, ".mknodtest")
+        try:
+            os.mknod(dtest, 0o600 | stat.S_IFCHR, os.makedev(1, 3))
+            UI.ok("Device node support: yes")
+            self.log.info("Device node support: yes")
+        except Exception:
+            UI.warn("Device node support: NO (will bind host /dev nodes)")
+            self.log.warn("Device node support: no")
+        finally:
+            try:
+                os.remove(dtest)
+            except Exception:
+                pass
+
         # Build base rootfs
         UI.info("Building base Ubuntu rootfs (1-3 minutes)...")
         try:
