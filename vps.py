@@ -423,8 +423,9 @@ def _mkdir_devices(root: str, bind_fallback: bool = False):
 
     # Optional devices used by Docker/container workloads.  Best effort only;
     # missing nodes must never prevent normal SSH VPS startup.
+    # /dev/kvm is intentionally never exposed (QEMU/VM acceleration is blocked).
     if bind_fallback:
-        for name in ("net/tun", "fuse", "kvm"):
+        for name in ("net/tun", "fuse"):
             p = os.path.join(devdir, name)
             if os.path.lexists(p):
                 continue
@@ -438,6 +439,16 @@ def _mkdir_devices(root: str, bind_fallback: bool = False):
             except Exception:
                 continue
             _bind_device_node(name, p)
+
+    # Strict no-QEMU/KVM: remove device nodes if they exist in old roots.
+    for name in ("kvm",):
+        p = os.path.join(devdir, name)
+        try:
+            if os.path.lexists(p) and not os.path.isdir(p):
+                _umount(p)
+                os.remove(p)
+        except Exception:
+            pass
 
     # /dev/ptmx -- prefer the devpts-provided node, fall back to c 5:2
     ptmx = os.path.join(devdir, "ptmx")
@@ -1228,10 +1239,57 @@ def _build_from_debootstrap(root: str) -> bool:
     return _install_openssh_in_chroot(root)
 
 
+def _run_in_root(root: str, cmd: str, timeout: int = 300) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["chroot", root, "/bin/bash", "-c", cmd],
+        capture_output=True, text=True, timeout=timeout, env=CHROOT_ENV,
+    )
+
+
+def _install_docker_in_root(root: str) -> bool:
+    """Best-effort Docker install so every VPS is Docker-ready."""
+    if os.path.isfile(os.path.join(root, "usr", "bin", "docker")):
+        return True
+    _write_chroot_resolv(root)
+    steps = [
+        "apt-get update >/dev/null 2>&1 || true",
+        "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker.io ca-certificates curl iptables >/dev/null 2>&1 || true",
+        "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker-cli >/dev/null 2>&1 || true",
+    ]
+    for step in steps:
+        try:
+            _run_in_root(root, step, timeout=900)
+        except Exception:
+            pass
+    return os.path.isfile(os.path.join(root, "usr", "bin", "docker"))
+
+
+def _strip_qemu_from_root(root: str) -> int:
+    """Remove QEMU/VM binaries from a rootfs image (policy enforcement)."""
+    removed = 0
+    for rel in _QEMU_BIN_DIRS:
+        d = os.path.join(root, rel.lstrip("/"))
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for name in names:
+            if not any(sig in name for sig in _QEMU_SIGS):
+                continue
+            p = os.path.join(d, name)
+            try:
+                if os.path.islink(p) or os.path.isfile(p):
+                    os.remove(p)
+                    removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 def _finalize_base(root: str):
     _mkdir_devices(root)
     for sub in ("run/sshd", "root", "home", "var/log", "var/empty",
-                "proc", "sys", "dev/pts", "dev/shm"):
+                "proc", "sys", "dev/pts", "dev/shm", "sys/fs/cgroup"):
         os.makedirs(os.path.join(root, sub), exist_ok=True)
     try:
         os.chmod(os.path.join(root, "tmp"), 0o1777)
@@ -1276,6 +1334,19 @@ def _finalize_base(root: str):
         install_resource_shims(root)
     except Exception as e:
         print(f"[base] resource shims failed: {e}")
+
+    # Every VPS should be Docker-ready; QEMU/VM emulation is forbidden.
+    try:
+        docker_ok = _install_docker_in_root(root)
+        print(f"[base] docker in rootfs: {'yes' if docker_ok else 'no (will still work for SSH VPS)'}")
+    except Exception as e:
+        print(f"[base] docker install skipped: {e}")
+    try:
+        removed = _strip_qemu_from_root(root)
+        if removed:
+            print(f"[base] removed {removed} qemu/virt binaries from base rootfs")
+    except Exception as e:
+        print(f"[base] qemu strip skipped: {e}")
 
 
 def _sshd_config(port: int, root: str = None) -> str:
@@ -2087,6 +2158,11 @@ def start_vps(container_id: str) -> dict:
     meta = _load_meta(container_id)
     if not meta:
         return {"error": "not found"}
+    # Strict policy: QEMU/VM emulation is never allowed in customer VPSes.
+    try:
+        enforce_no_qemu(container_id)
+    except Exception as e:
+        print(f"[POLICY] qemu cleanup failed for {container_id}: {e}")
     port = meta.get("port")
     if not port:
         return {"error": "No SSH port assigned yet — reopen the VPS from the panel "
@@ -2103,6 +2179,10 @@ def start_vps(container_id: str) -> dict:
         _save_meta(container_id, meta)
         return {"error": "sshd did not stay running — open the VPS logs "
                          f"({os.path.join(LOG_DIR, container_id + '.log')}) for details."}
+    try:
+        enforce_no_qemu(container_id)
+    except Exception:
+        pass
     meta["state"] = "running"
     _save_meta(container_id, meta)
     return {"status": "started"}
@@ -2292,6 +2372,17 @@ _MINER_CMDS = [
     "--pool=", "-o pool.", "xmrig -o", "xmrig --url",
 ]
 
+# QEMU/VM emulation is forbidden in customer VPSes.
+_QEMU_SIGS = (
+    "qemu-system", "qemu-kvm", "qemu-x86", "qemu-aarch64", "qemu-arm",
+    "qemu-user", "qemu-img", "qemu-nbd", "qemu-io", "qemu-storage-daemon",
+    "virt-manager", "libvirtd", "virt-install",
+)
+_QEMU_BIN_DIRS = (
+    "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin",
+    "/bin", "/sbin",
+)
+
 
 def _ps_text(container_id: str) -> str:
     lines = []
@@ -2303,6 +2394,70 @@ def _ps_text(container_id: str) -> str:
             continue
         lines.append(f"{pid} {cmd}")
     return "\n".join(lines)
+
+
+def _looks_like_qemu(cmd: str) -> bool:
+    """Return True when a command line is an actual QEMU/VM launch."""
+    if not cmd:
+        return False
+    base = os.path.basename(cmd.split()[0]) if cmd.split() else ""
+    for sig in _QEMU_SIGS:
+        if sig in base or any(part.startswith(sig) for part in cmd.split()):
+            return True
+    return False
+
+
+def _remove_qemu_binaries(container_id: str) -> int:
+    """Remove QEMU/virt binaries inside a VPS root; returns removal count."""
+    root = _path(container_id)
+    removed = 0
+    for rel in _QEMU_BIN_DIRS:
+        d = os.path.join(root, rel.lstrip("/"))
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for name in names:
+            if not any(sig in name for sig in _QEMU_SIGS):
+                continue
+            p = os.path.join(d, name)
+            try:
+                if os.path.islink(p) or os.path.isfile(p):
+                    os.remove(p)
+                    removed += 1
+            except OSError:
+                pass
+    return removed
+
+
+def enforce_no_qemu(container_id: str) -> dict:
+    """Kill any QEMU/VM processes in a VPS and remove their executables.
+
+    This is defense in depth with /dev/kvm being withheld: even TCG-only QEMU
+    is killed by the background monitor and on every VPS start.
+    """
+    if not _load_meta(container_id) and not os.path.isdir(_path(container_id)):
+        return {"killed": [], "removed": 0, "violation": False}
+    killed = []
+    for pid in _vps_pids(container_id):
+        cmd = _ps_text(container_id)
+        # Prefer this PID's own cmdline; fall back to the joined process text.
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                own = f.read().replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+        except OSError:
+            own = cmd
+        if not _looks_like_qemu(own):
+            continue
+        try:
+            os.kill(pid, _SIGKILL)
+            killed.append(pid)
+        except OSError:
+            pass
+    removed = _remove_qemu_binaries(container_id)
+    if killed or removed:
+        print(f"[POLICY] {container_id}: killed QEMU pids {killed}, removed {removed} binaries")
+    return {"killed": killed, "removed": removed, "violation": bool(killed or removed)}
 
 
 def _connections_text(container_id: str) -> str:
@@ -2372,10 +2527,28 @@ def check_for_mining(container_id: str) -> dict:
 
 
 def handle_high_cpu(container_id: str, threshold: float = 90.0) -> dict:
+    # Policy enforcement: QEMU/VM emulation is never allowed.
+    try:
+        qemu = enforce_no_qemu(container_id)
+    except Exception as e:
+        qemu = {"killed": [], "removed": 0, "violation": False, "error": str(e)}
+
     try:
         stats = get_container_stats(container_id)
     except Exception:
+        if qemu.get("violation"):
+            return {"action": "policy_enforced", "cpu_percent": 0.0,
+                    "reasons": ["qemu/VM emulation blocked"], "qemu": qemu}
         return {"action": "none", "cpu_percent": 0.0}
+
+    if qemu.get("violation"):
+        return {
+            "action": "policy_enforced",
+            "cpu_percent": stats["cpu_percent"],
+            "confidence": "high",
+            "reasons": ["qemu/VM emulation blocked"],
+            "qemu": qemu,
+        }
 
     if stats["cpu_percent"] < threshold:
         return {"action": "none", "cpu_percent": stats["cpu_percent"]}

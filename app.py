@@ -1257,19 +1257,20 @@ def admin_grant_vps():
         ram_gb  = int(request.form.get("ram_gb",    4))
         disk_gb = int(request.form.get("disk_gb",  80))
     except ValueError: flash("Invalid numbers"); return redirect(url_for("admin"))
-    want_kvm = bool(request.form.get("kvm_enabled")) and kvm_available()
+    # KVM/QEMU is strictly disabled by policy.
+    want_kvm = False
     if not username: flash("Username required"); return redirect(url_for("admin"))
     target = db.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
     if not target: flash("User not found"); return redirect(url_for("admin"))
     cur = db.execute(
         "INSERT INTO vps(user_id,container_id,creator_ip,created_at,status,kvm_enabled)"
         " VALUES(?,?,?,?,'creating',?)",
-        (target["id"],"pending","admin-grant",int(time.time()),int(want_kvm))
+        (target["id"],"pending","admin-grant",int(time.time()),0)
     )
     db.commit()
     vps_id = cur.lastrowid
     threading.Thread(target=_build_vps_custom,
-                     args=(vps_id, target["id"], cpu, ram_gb*1024, disk_gb, want_kvm),
+                     args=(vps_id, target["id"], cpu, ram_gb*1024, disk_gb, False),
                      daemon=True).start()
     flash(f"VPS provisioning started for {username}")
     return redirect(url_for("admin"))
@@ -1306,12 +1307,14 @@ def admin_vps_action(vps_id, action):
         except: pass
         db.execute("DELETE FROM vps WHERE id=?", (vps_id,))
     elif action in ("enable_kvm","disable_kvm"):
-        if not kvm_available(): flash("KVM not available"); return redirect(url_for("admin"))
-        enable = action == "enable_kvm"
-        if set_kvm_enabled(vps["container_id"], enable):
-            db.execute("UPDATE vps SET kvm_enabled=? WHERE id=?", (int(enable), vps_id))
-            flash(f"KVM {'enabled' if enable else 'disabled'}")
-        else: flash("KVM toggle failed")
+        # Strict policy: QEMU/KVM is not allowed on this panel.
+        try:
+            from vps import enforce_no_qemu
+            enforce_no_qemu(vps["container_id"])
+        except Exception:
+            pass
+        db.execute("UPDATE vps SET kvm_enabled=0 WHERE id=?", (vps_id,))
+        flash("QEMU/KVM is disabled by policy on this panel.")
     db.commit()
     return redirect(url_for("admin"))
 

@@ -106,7 +106,7 @@
             <td class="mono" style="font-size:.7rem;">{{ v.container_id[:20] }}</td>
             <td class="mono" style="color:var(--accent);">{{ nat.ssh_port if nat else '—' }}</td>
             <td><span class="badge {{ 'badge-green' if v.status=='running' else 'badge-red' if v.status in ('failed','suspended') else 'badge-yellow' if v.status in ('creating','queued') else 'badge-grey' }}">{{ v.status }}</span></td>
-            <td>{% if v.kvm_enabled %}<span class="badge badge-purple">KVM</span>{% else %}<span style="color:var(--text-3);font-size:.7rem;">—</span>{% endif %}</td>
+            <td><span class="badge badge-green">Docker</span> <span class="badge badge-red" style="margin-left:.2rem;">No QEMU</span></td>
             <td>
               <div style="display:flex;gap:.3rem;flex-wrap:wrap;">
                 {% if v.status == 'running' %}
@@ -306,14 +306,13 @@
           <input name="disk_gb" type="number" class="form-input" min="5" max="2000" value="{{ config.get('vps_disk_gb',80) }}">
         </div>
       </div>
-      {% if host_kvm %}
       <div class="form-group" style="margin-top:.75rem;">
-        <label style="display:flex;align-items:center;gap:.6rem;cursor:pointer;font-size:.82rem;color:var(--text-2);">
-          <input type="checkbox" name="kvm_enabled" value="1" style="accent-color:var(--accent);">
-          Enable KVM <span class="badge badge-green" style="font-size:.6rem;">host supports</span>
-        </label>
+        <div style="font-size:.8rem;color:var(--text-2);display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;">
+          <span class="badge badge-green">Docker VPS</span>
+          <span class="badge badge-red">QEMU/KVM blocked</span>
+          <span style="color:var(--text-3);">All VPSes are Docker-ready. VM emulation is disabled by policy.</span>
+        </div>
       </div>
-      {% endif %}
       <button type="submit" class="btn btn-primary" style="margin-top:.5rem;">Provision VPS</button>
     </form>
   </div>

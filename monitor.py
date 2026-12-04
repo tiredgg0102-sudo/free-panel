@@ -59,6 +59,11 @@ def watch():
                             f"CPU {result['cpu_percent']}% — "
                             f"weak signals: {result['reasons']}"
                         )
+                    elif result["action"] == "policy_enforced":
+                        print(
+                            f"[MONITOR] POLICY ENFORCED {cid[:12]} — "
+                            f"blocked: {result.get('reasons')} — {result.get('qemu')}"
+                        )
                     elif result["action"] == "none" and result.get("cpu_percent", 0) >= CPU_THRESHOLD:
                         print(
                             f"[MONITOR] {cid[:12]} at {result['cpu_percent']}% CPU — "

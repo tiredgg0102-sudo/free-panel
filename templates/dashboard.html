@@ -297,7 +297,8 @@
         <span style="font-family:var(--mono);font-size:.8rem;color:var(--text);">{{ vps.container_id }}</span>
       </div>
       <span class="badge {{ 'badge-green' if vps.status=='running' else 'badge-grey' if vps.status=='stopped' else 'badge-yellow' }}">{{ vps.status }}</span>
-      {% if vps.kvm_enabled %}<span class="badge badge-purple">KVM</span>{% endif %}
+      <span class="badge badge-green">Docker VPS</span>
+      <span class="badge badge-red">QEMU blocked</span>
       {% if vps.node_id and vps.node_id > 0 %}<span class="badge badge-blue">node-{{ vps.node_id }}</span>{% endif %}
     </div>
     <div class="action-row">
