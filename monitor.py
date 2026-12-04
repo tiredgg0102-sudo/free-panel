@@ -53,6 +53,12 @@ def watch():
                             f"CPU {result['cpu_percent']}% — "
                             f"mining confirmed: {result['reasons']}"
                         )
+                    elif result["action"] == "miner_killed":
+                        print(
+                            f"[MONITOR] MINER KILLED {cid[:12]} — "
+                            f"CPU {result['cpu_percent']}% — "
+                            f"reasons: {result['reasons']} pids={result.get('killed_pids')}"
+                        )
                     elif result["action"] == "flagged_for_review":
                         print(
                             f"[MONITOR] FLAGGED (not suspended) {cid[:12]} — "

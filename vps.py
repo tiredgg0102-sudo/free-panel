@@ -1348,6 +1348,18 @@ def _finalize_base(root: str):
     except Exception as e:
         print(f"[base] qemu strip skipped: {e}")
 
+    # Vendor anti-crypto-mine tool into every VPS (source: IamGunpoint/anti-mine).
+    for src_name in ("anti-mine-sentinel.sh", "anti-mine-fedora.sh"):
+        src = os.path.join(os.path.dirname(os.path.abspath(__file__)), src_name)
+        dst = os.path.join(root, "usr", "local", "sbin", src_name)
+        try:
+            if os.path.isfile(src):
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(src, dst)
+                os.chmod(dst, 0o755)
+        except Exception as e:
+            print(f"[base] anti-mine copy skipped ({src_name}): {e}")
+
 
 def _sshd_config(port: int, root: str = None) -> str:
     host_keys = [
@@ -2362,6 +2374,15 @@ _MINER_SIGS = [
     "xmrig", "xmr-stak", "cpuminer", "minerd", "cryptonight",
     "nicehash", "ethminer", "t-rex", "lolminer", "phoenixminer",
     "srbminer", "teamredminer", "unmineable", "kdevtmpfsi", "kinsing",
+    # vendored from IamGunpoint/anti-mine sentinel.sh
+    "xmrig2", "xmrig-nightly", "xmrig64", "xmrig32", "xmrigd", "xmrig-miner",
+    "kawpowminer", "xmr-stak-cpu", "xmr-stak-amd", "xmr-stak-nvidia",
+    "xmrminer", "xmrigcc", "xmrig-mo", "xmrig-proxy", "moneroocean",
+    "claymore", "ethash", "ccminer", "cgminer", "sgminer", "bfgminer",
+    "nheqminer", "nanominer", "gminer", "rigel", "miniz", "wildrig",
+    "nbminer", "honey-miner", "kryptex", "zombieminer", "verus-solver",
+    "hellminer", "pwnrig", "astrominer", "dero-miner", "tnn-miner",
+    "stratum", "miningproxy", "minerstat", "minergate",
 ]
 
 _MINER_PORTS = ["3333", "4444", "5555", "7777", "8080", "9999", "14444", "45700"]
@@ -2370,6 +2391,13 @@ _MINER_CMDS = [
     "--donate-level", "--cpu-priority", "-o stratum+tcp", "stratum+tcp://",
     "stratum+ssl://", "--algo=", "-a randomx", "-a rx/0", "--coin=monero",
     "--pool=", "-o pool.", "xmrig -o", "xmrig --url",
+    # vendored from IamGunpoint/anti-mine sentinel.sh
+    "stratum+tls", "stratum2", "stratum://", "nicehash", "nanopool",
+    "minergate", "minexmr", "supportxmr", "moneroocean", "dwarfpool",
+    "ethermine", "ethpool", "f2pool", "pool.mine", "--randomx", "--api-bind",
+    "--nicehash", "--opencl", "--cuda", "--cpu-affinity", "cryptonight",
+    "cn_slow_hash", "equihash", "lyra2", "x16r", "x16s", "sha256d", "keccak",
+    "blake2b", "kdevtmpfsi", "kinsing", "/tmp/.*miner",
 ]
 
 # QEMU/VM emulation is forbidden in customer VPSes.
@@ -2440,13 +2468,11 @@ def enforce_no_qemu(container_id: str) -> dict:
         return {"killed": [], "removed": 0, "violation": False}
     killed = []
     for pid in _vps_pids(container_id):
-        cmd = _ps_text(container_id)
-        # Prefer this PID's own cmdline; fall back to the joined process text.
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as f:
                 own = f.read().replace(b"\x00", b" ").decode("utf-8", "replace").strip()
         except OSError:
-            own = cmd
+            continue
         if not _looks_like_qemu(own):
             continue
         try:
@@ -2475,6 +2501,43 @@ def _connections_text(container_id: str) -> str:
                 keep.append(line)
                 break
     return "\n".join(keep)
+
+
+def _kill_miner_processes(container_id: str) -> list[int]:
+    """Kill obvious miner processes inside a VPS (best effort)."""
+    killed = []
+    for pid in _vps_pids(container_id):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cmd = f.read().replace(b"\x00", b" ").decode("utf-8", "replace").strip().lower()
+        except OSError:
+            continue
+        if not cmd:
+            continue
+        hit = any(sig in cmd for sig in _MINER_SIGS) or any(p.lower() in cmd for p in _MINER_CMDS)
+        if not hit:
+            continue
+        # Only spare clearly trusted system processes; user processes that
+        # match miner signatures are killed even if named python3 etc.
+        try:
+            exe = os.readlink(f"/proc/{pid}/exe")
+        except OSError:
+            exe = cmd.split()[0] if cmd.split() else ""
+        trusted = any(exe.startswith(p) for p in (
+            "/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/",
+            "/usr/lib/", "/usr/libexec/", "/lib/"
+        ))
+        first = os.path.basename(cmd.split()[0]) if cmd.split() else ""
+        if trusted and first in _SAFE_PROCS and not ("miner" in cmd or "stratum" in cmd):
+            continue
+        try:
+            os.kill(pid, _SIGKILL)
+            killed.append(pid)
+        except OSError:
+            pass
+    if killed:
+        print(f"[ANTI-MINE] {container_id}: killed miner pids {killed}")
+    return killed
 
 
 def check_for_mining(container_id: str) -> dict:
@@ -2520,9 +2583,13 @@ def check_for_mining(container_id: str) -> dict:
         pass
 
     if strong:
-        return {"suspected": True, "confidence": "high", "reasons": strong, "raw": raw}
+        killed = _kill_miner_processes(container_id)
+        return {"suspected": True, "confidence": "high", "reasons": strong,
+                "raw": raw, "killed_pids": killed}
     if len(weak) >= 2:
-        return {"suspected": True, "confidence": "low", "reasons": weak, "raw": raw}
+        killed = _kill_miner_processes(container_id)
+        return {"suspected": True, "confidence": "low", "reasons": weak,
+                "raw": raw, "killed_pids": killed}
     return {"suspected": False, "confidence": "low", "reasons": weak, "raw": raw}
 
 
@@ -2550,27 +2617,19 @@ def handle_high_cpu(container_id: str, threshold: float = 90.0) -> dict:
             "qemu": qemu,
         }
 
-    if stats["cpu_percent"] < threshold:
-        return {"action": "none", "cpu_percent": stats["cpu_percent"]}
-
     mining = check_for_mining(container_id)
-    # Auto-suspend DISABLED — VPSes stay running even on high CPU / mining suspicion.
-    # Flag for review only; admin can manually suspend from the panel.
-    if mining["suspected"] and mining["confidence"] == "high":
-        return {
-            "action": "flagged_for_review",
-            "cpu_percent": stats["cpu_percent"],
-            "confidence": "high",
-            "reasons": mining["reasons"],
-            "note": "Auto-suspend disabled — VPS kept running.",
-        }
     if mining["suspected"]:
         return {
-            "action": "flagged_for_review",
+            "action": "miner_killed",
             "cpu_percent": stats["cpu_percent"],
-            "confidence": "low",
+            "confidence": mining.get("confidence", "high"),
             "reasons": mining["reasons"],
+            "killed_pids": mining.get("killed_pids", []),
+            "note": "Miner processes were killed.",
         }
+
+    if stats["cpu_percent"] < threshold:
+        return {"action": "none", "cpu_percent": stats["cpu_percent"]}
     return {
         "action": "none",
         "cpu_percent": stats["cpu_percent"],
