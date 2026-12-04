@@ -1,0 +1,26 @@
+services:
+  panel:
+    build: .
+    container_name: free-panel
+    restart: unless-stopped
+    network_mode: host
+    privileged: true
+    cgroup: host
+    pid: host
+    environment:
+      PANEL_HOST: 0.0.0.0
+      PANEL_PORT: ${PANEL_PORT:-5000}
+      VPS_CHROOT_ROOT: /var/lib/deup-vps
+    volumes:
+      - ./:/app
+      - /var/lib/deup-vps:/var/lib/deup-vps
+      - panel-docker:/var/lib/docker
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      - /dev:/dev
+      # Optional: use host Docker instead of DinD by mounting the socket.
+      # - /var/run/docker.sock:/var/run/docker.sock
+    working_dir: /app
+    command: ["/opt/panel-venv/bin/python", "app.py"]
+
+volumes:
+  panel-docker:

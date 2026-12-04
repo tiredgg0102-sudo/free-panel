@@ -25,6 +25,21 @@ cd free-panel
 bash install.sh
 ```
 
+## Docker (panel container / DinD)
+
+To run the panel itself in Docker (privileged, for chroot + iptables + mounts):
+
+```bash
+docker compose up -d --build
+```
+
+Notes:
+- The container runs privileged with host networking because the panel manages NAT/iptables and chroot mounts.
+- `docker-entrypoint.sh` starts an inner Docker daemon (`dockerd`, vfs, no iptables/bridge) when `/var/run/docker.sock` is not mounted. This gives Docker-in-Docker for the panel environment where nested containers are allowed.
+- To use the host Docker daemon instead of inner DinD, mount `/var/run/docker.sock:/var/run/docker.sock` in `docker-compose.yml`.
+- Customer VPSes still use the existing chroot+sshd backend. Runtime now mounts `/sys`/cgroup and binds `/dev/net/tun`, `/dev/fuse`, `/dev/kvm` when available (best effort) so Docker tooling works better on privileged hosts.
+- Full `dockerd` *inside a plain chroot VPS* depends on host kernel/capabilities (namespaces/cgroups). On restricted hosts, run Docker workloads in the panel's Docker container or on a privileged VM/LXC.
+
 You get a menu:
 
 ```

@@ -1,0 +1,11 @@
+.git
+__pycache__
+*.pyc
+*.pyo
+*.db
+.env
+panel.db
+panel.db.pre-reinstall
+venv
+.venv
+tests/__pycache__

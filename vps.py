@@ -389,12 +389,12 @@ def _umount(target: str):
 
 def _mkdir_devices(root: str, bind_fallback: bool = False):
     devs = {
-        "null":   (1, 3),
-        "zero":   (1, 5),
-        "full":   (1, 7),
-        "random": (1, 8),
+        "null":    (1, 3),
+        "zero":    (1, 5),
+        "full":    (1, 7),
+        "random":  (1, 8),
         "urandom": (1, 9),
-        "tty":    (5, 0),
+        "tty":     (5, 0),
     }
     devdir = os.path.join(root, "dev")
     for name, (major, minor) in devs.items():
@@ -420,6 +420,25 @@ def _mkdir_devices(root: str, bind_fallback: bool = False):
             # sshd a working /dev/null, /dev/urandom, ... without extra caps.
             if bind_fallback:
                 _bind_device_node(name, p)
+
+    # Optional devices used by Docker/container workloads.  Best effort only;
+    # missing nodes must never prevent normal SSH VPS startup.
+    if bind_fallback:
+        for name in ("net/tun", "fuse", "kvm"):
+            p = os.path.join(devdir, name)
+            if os.path.lexists(p):
+                continue
+            src = os.path.join("/dev", name)
+            if not os.path.exists(src):
+                continue
+            try:
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "a"):
+                    pass
+            except Exception:
+                continue
+            _bind_device_node(name, p)
+
     # /dev/ptmx -- prefer the devpts-provided node, fall back to c 5:2
     ptmx = os.path.join(devdir, "ptmx")
     if not os.path.lexists(ptmx):
@@ -638,7 +657,8 @@ def apply_guest_limits_to_all() -> int:
 def _prepare_runtime(name: str) -> dict:
     """Mount /proc and a PTY-capable /dev/pts inside the jail (best effort)."""
     root = _path(name)
-    for sub in ("proc", "dev", "dev/pts", "dev/shm", "sys", "run", "run/sshd", "tmp"):
+    for sub in ("proc", "dev", "dev/pts", "dev/shm", "sys", "sys/fs/cgroup",
+                "run", "run/sshd", "tmp"):
         try:
             os.makedirs(os.path.join(root, sub), exist_ok=True)
         except Exception:
@@ -664,6 +684,16 @@ def _prepare_runtime(name: str) -> dict:
     shm_ok = _mount_fs("tmpfs", "tmpfs", os.path.join(root, "dev", "shm"),
                        "nosuid,nodev,noexec,mode=1777,size=64m")
     proc_ok = _mount_fs("proc", "proc", os.path.join(root, "proc"))
+    # /sys and cgroup mounts are best-effort; they improve Docker/systemd
+    # tooling inside privileged environments but are not required for SSH.
+    sys_ok = _mount_fs("sysfs", "sysfs", os.path.join(root, "sys"))
+    cgroup_ok = False
+    if os.path.exists("/sys/fs/cgroup/cgroup.controllers"):
+        cgroup_ok = _mount_fs("cgroup2", "cgroup2",
+                              os.path.join(root, "sys", "fs", "cgroup"))
+    elif os.path.isdir("/sys/fs/cgroup"):
+        cgroup_ok = _mount_bind("/sys/fs/cgroup",
+                                os.path.join(root, "sys", "fs", "cgroup"))
 
     limits_ok = meminfo_ok = cpuinfo_ok = False
     try:
@@ -696,10 +726,11 @@ def _teardown_runtime(name: str):
     root = _path(name)
     _umount(os.path.join(root, "proc", "meminfo"))
     _umount(os.path.join(root, "proc", "cpuinfo"))
-    for sub in ("proc", "dev/shm", "dev/pts", "sys"):
+    for sub in ("sys/fs/cgroup", "sys", "proc", "dev/shm", "dev/pts"):
         _umount(os.path.join(root, sub))
     # Device nodes that were bind-mounted as an mknod fallback.
-    for dev in ("null", "zero", "full", "random", "urandom", "tty"):
+    for dev in ("null", "zero", "full", "random", "urandom", "tty",
+                "net/tun", "fuse", "kvm"):
         _umount(os.path.join(root, "dev", dev))
 
 
