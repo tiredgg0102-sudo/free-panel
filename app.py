@@ -18,7 +18,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from vps import (
     create_vps_container, destroy_vps, suspend_vps, unsuspend_vps,
     get_container_stats, build_logs_stream,
-    can_create_vps, can_allocate_disk, MAX_VPS_PER_NODE,
+    can_create_vps, can_allocate_disk,
     get_host_capacity, start_vps, stop_vps, reinstall_vps,
     sync_status, get_vps_status, list_files, read_file_b64, write_file_b64,
     delete_file, create_directory, exec_command,
@@ -26,7 +26,8 @@ from vps import (
     kvm_available, set_kvm_enabled,
     get_root_password, reset_root_password,
     get_max_vps_per_node, generate_password, get_vps_specs,
-    update_vps_resources,
+    update_vps_resources, is_provisioning_enabled, get_local_plan,
+    get_vps_plan,
 )
 from monitor import start_monitor
 import queue_manager as queue
@@ -63,7 +64,8 @@ login_manager.login_view = "login"
 
 # ── CSRF protection ──────────────────────────────────────────────────────────
 _CSRF_TOKEN_KEY = "_csrf_token"
-_CSRF_EXEMPT_PATHS = {"/api/node/pair", "/api/node/stats", "/api/node/create_vps"}
+_CSRF_EXEMPT_PATHS = {"/api/node/pair", "/api/node/stats",
+                      "/api/node/policy", "/api/node/create_vps"}
 
 def _generate_csrf_token() -> str:
     if _CSRF_TOKEN_KEY not in session:
@@ -128,6 +130,22 @@ def _rate_limit_protect():
         abort(429, description="Rate limit exceeded. Try again later.")
 
 # ── Audit logging ────────────────────────────────────────────────────────────
+def _policy_form_data(form):
+    """Normalise an HTML plan form.
+
+    Unchecked checkboxes are absent from ``request.form``; without this helper
+    unchecking a toggle would leave the previous value in place.
+    """
+    data = dict(form)
+    try:
+        fields = node_mesh.node_policy.BOOL_FIELDS
+    except Exception:
+        fields = ("enabled", "accept_overflow", "docker_enabled")
+    for field in fields:
+        data[field] = 1 if form.get(field) else 0
+    return data
+
+
 def _audit_log(action: str, target: str = "", detail: str = ""):
     if not current_user.is_authenticated:
         return
@@ -185,6 +203,16 @@ def _delete_user_link_rows(db, uid):
 
 
 def get_db():
+    # Keep helper modules pointed at the same database (tests and deployments
+    # may override ``app.DB``).
+    try:
+        import vps as _vps_mod
+        import node_policy as _policy_mod
+        _vps_mod.DB = DB
+        _policy_mod.DB = DB
+        nat.DB = DB
+    except Exception:
+        pass
     db = sqlite3.connect(DB)
     db.row_factory = sqlite3.Row
     return db
@@ -780,6 +808,8 @@ def dashboard():
     return render_template("dashboard.html",
         root_password=root_password,
         vps=vps, all_vps=all_vps,
+        plan=(get_vps_plan(vps["container_id"]) if vps else get_local_plan()),
+        node_plan=get_local_plan(),
         nat_info=nat_info,
         feedback_rows=feedback_rows,
         queue_pos=queue_pos, slot_seconds=queue.SLOT_SECONDS,
@@ -838,6 +868,10 @@ def vps_create():
     if not yt_eligible:
         flash(f"VPS creation blocked: {yt_reason}")
         return redirect(url_for("youtube_page"))
+
+    if not is_provisioning_enabled():
+        flash("New VPS provisioning is paused on this node by the admin plan.")
+        return redirect(url_for("dashboard"))
 
     allowed, current_count = can_create_vps()
     if not allowed:
@@ -1378,8 +1412,9 @@ def admin():
         "SELECT COUNT(*) c FROM users WHERE is_suspended=1").fetchone()["c"]
     failed_vps = db.execute(
         "SELECT COUNT(*) c FROM vps WHERE status='failed'").fetchone()["c"]
+    vps_plans = {v["container_id"]: get_vps_plan(v["container_id"]) for v in vpses}
     return render_template("admin.html",
-        vpses=vpses, users=users, broadcast=bc, host=host,
+        vpses=vpses, vps_plans=vps_plans, users=users, broadcast=bc, host=host,
         recent_audit=recent_audit, suspended_users=suspended_users,
         failed_vps=failed_vps,
         config=cfg, nat_rules=nat_rules,
@@ -1401,9 +1436,13 @@ def admin_config():
     db = get_db()
     rows = db.execute("SELECT key, value FROM panel_config").fetchall()
     config = {r["key"]: r["value"] for r in rows}
-    nodes = db.execute("SELECT id, label, url, max_vps, cpu_limit_cores, ram_limit_mb, disk_limit_gb, vps_count FROM nodes ORDER BY id").fetchall()
+    try:
+        nodes = db.execute("SELECT * FROM nodes ORDER BY id").fetchall()
+    except sqlite3.Error:
+        nodes = []
     return render_template("admin_config.html", config=config, nodes=nodes,
-                           max_vps=get_max_vps_per_node())
+                           max_vps=get_max_vps_per_node(),
+                           local_policy=node_mesh.get_local_policy(db))
 
 
 @app.route("/admin/config", methods=["POST"])
@@ -1426,19 +1465,32 @@ def admin_update_config():
 @app.route("/admin/node/<int:node_id>/limits", methods=["POST"])
 @login_required
 def admin_node_limits(node_id: int):
+    """Backwards-compatible endpoint for the old per-node limits form."""
     if not current_user.is_admin: return "Forbidden", 403
-    max_vps = request.form.get("max_vps","").strip()
-    cpu = request.form.get("cpu_limit_cores","").strip()
-    ram = request.form.get("ram_limit_mb","").strip()
-    disk = request.form.get("disk_limit_gb","").strip()
-    kwargs = {}
-    if max_vps.isdigit(): kwargs["max_vps"] = int(max_vps)
-    if cpu.isdigit(): kwargs["cpu_limit_cores"] = int(cpu)
-    if ram.isdigit(): kwargs["ram_limit_mb"] = int(ram)
-    if disk.isdigit(): kwargs["disk_limit_gb"] = int(disk)
-    if kwargs:
-        node_mesh.set_node_limits(node_id, **kwargs)
-        flash("Node limits updated")
+    db = get_db()
+    row = db.execute("SELECT * FROM nodes WHERE id=?", (node_id,)).fetchone()
+    if not row:
+        db.close()
+        flash("Node not found", "error")
+        return redirect(url_for("admin_nodes"))
+    # Map the old field names onto the plan shape.
+    data = dict(request.form)
+    mapping = {
+        "cpu_limit_cores": "cpu_cores",
+        "ram_limit_mb": "ram_mb",
+        "disk_limit_gb": "disk_gb",
+    }
+    for old, new in mapping.items():
+        if old in data and new not in data:
+            data[new] = data[old]
+    policy = node_mesh.update_peer_policy(db, node_id, data, synced=False)
+    ok, message = node_mesh.push_peer_policy(row["url"], row["shared_secret"], policy)
+    if ok:
+        node_mesh.update_peer_policy(db, node_id, policy, synced=True)
+        flash("Node plan updated")
+    else:
+        flash(f"Plan saved; remote node not updated: {message}", "error")
+    db.close()
     return redirect(url_for("admin_nodes"))
 
 @app.route("/admin/broadcast", methods=["POST"])
@@ -1792,15 +1844,81 @@ def admin_nodes():
         result = node_mesh.pair_with_node(db, remote_url, remote_code) \
                  if remote_url and remote_code else (False, "Enter both fields.")
     nodes = node_mesh.list_nodes(db)
-    return render_template("admin_nodes.html", nodes=nodes, result=result,
-                           my_code=node_mesh.NODE_CODE, my_url=node_mesh.get_node_url(),
-                           max_vps=MAX_VPS_PER_NODE, now=int(time.time()))
+    return render_template(
+        "admin_nodes.html", nodes=nodes, result=result,
+        local_policy=node_mesh.get_local_policy(db),
+        node_policies={n["id"]: node_mesh.peer_policy(n) for n in nodes},
+        my_code=node_mesh.NODE_CODE, my_url=node_mesh.get_node_url(),
+        max_vps=get_max_vps_per_node(), now=int(time.time()),
+        plan_defaults=node_mesh.node_policy.DEFAULTS,
+    )
+
+
+@app.route("/admin/nodes/local/policy", methods=["POST"])
+@login_required
+def admin_local_policy():
+    if not current_user.is_admin: return "Forbidden", 403
+    db = get_db()
+    data = _policy_form_data(request.form)
+    policy = node_mesh.save_local_policy(db, data)
+    _audit_log("node_plan_updated", node_mesh.get_node_url() or "local",
+               "plan=" + str(policy.get("plan_name")))
+    db.close()
+    flash(f"Local plan saved: {policy['plan_name']} "
+          f"({policy['cpu_cores']} vCPU / {policy['ram_mb']} MB / "
+          f"{policy['disk_gb']} GB, {policy['extra_ports']} extra ports).")
+    return redirect(url_for("admin_nodes"))
+
+
+@app.route("/admin/nodes/<int:node_id>/policy", methods=["POST"])
+@login_required
+def admin_node_policy(node_id: int):
+    if not current_user.is_admin: return "Forbidden", 403
+    db = get_db()
+    row = db.execute("SELECT * FROM nodes WHERE id=?", (node_id,)).fetchone()
+    if not row:
+        db.close()
+        flash("Node not found", "error")
+        return redirect(url_for("admin_nodes"))
+    policy = node_mesh.update_peer_policy(db, node_id, _policy_form_data(request.form), synced=False)
+    ok, message = node_mesh.push_peer_policy(row["url"], row["shared_secret"], policy)
+    if ok:
+        node_mesh.update_peer_policy(db, node_id, policy, synced=True)
+        flash(f"Plan applied to {row['url']}.")
+    else:
+        flash(f"Saved on this panel, but {row['url']} was not updated: {message}",
+              "error")
+    _audit_log("node_plan_pushed", row["url"], "plan=" + str(policy.get("plan_name")))
+    db.close()
+    return redirect(url_for("admin_nodes"))
+
+
+@app.route("/admin/nodes/<int:node_id>/sync", methods=["POST"])
+@login_required
+def admin_node_policy_sync(node_id: int):
+    if not current_user.is_admin: return "Forbidden", 403
+    db = get_db()
+    row = db.execute("SELECT * FROM nodes WHERE id=?", (node_id,)).fetchone()
+    if not row:
+        db.close()
+        flash("Node not found", "error")
+        return redirect(url_for("admin_nodes"))
+    ok, policy = node_mesh.fetch_peer_policy(row["url"], row["shared_secret"])
+    if ok:
+        node_mesh.update_peer_policy(db, node_id, policy, synced=True)
+        flash(f"Pulled the current plan from {row['url']}.")
+    else:
+        flash(f"Could not read the plan from {row['url']}: {policy}", "error")
+    db.close()
+    return redirect(url_for("admin_nodes"))
+
 
 @app.route("/admin/nodes/<int:node_id>/remove", methods=["POST"])
 @login_required
 def admin_node_remove(node_id):
     if not current_user.is_admin: return "Forbidden", 403
     db = get_db(); db.execute("DELETE FROM nodes WHERE id=?", (node_id,)); db.commit()
+    _audit_log("node_removed", str(node_id))
     flash("Node removed"); return redirect(url_for("admin_nodes"))
 
 
@@ -1834,27 +1952,68 @@ def api_node_stats():
     data = request.get_json(silent=True) or {}
     node_mesh.update_peer_stats(db, peer_url, data.get("vps_count",0),
                                  data.get("cpu_cores",0), data.get("ram_mb",0),
-                                 data.get("disk_gb",0))
+                                 data.get("disk_gb",0),
+                                 policy=data.get("policy"))
     return jsonify({"ok":True})
+
+
+@app.route("/api/node/policy", methods=["GET", "POST"])
+def api_node_policy():
+    db = get_db()
+    peer_url = request.headers.get("X-Node-Url", "")
+    if not node_mesh.verify_peer_secret(
+            db, peer_url, request.headers.get("Authorization", "")):
+        db.close()
+        return jsonify({"error": "unauthorized"}), 403
+    if request.method == "GET":
+        policy = node_mesh.get_local_policy(db)
+        db.close()
+        return jsonify({"policy": policy})
+
+    data = request.get_json(silent=True) or {}
+    incoming = data.get("policy") if isinstance(data.get("policy"), dict) else data
+    policy = node_mesh.save_local_policy(db, incoming)
+    # A peer admin changed this node's plan.  Log it without inventing a user.
+    try:
+        db.execute(
+            "INSERT INTO admin_audit(admin_id, action, target, created_at) "
+            "VALUES(?,?,?,?)",
+            (None, "node_plan_remote_update", peer_url or "unknown",
+             int(time.time())),
+        )
+        db.commit()
+    except sqlite3.Error:
+        pass
+    db.close()
+    return jsonify({"ok": True, "policy": policy})
+
 
 @app.route("/api/node/create_vps", methods=["POST"])
 def api_node_create_vps():
     db = get_db()
     if not node_mesh.verify_peer_secret(db, request.headers.get("X-Node-Url",""),
                                          request.headers.get("Authorization","")):
+        db.close()
         return jsonify({"error":"unauthorized"}), 403
     data = request.get_json(silent=True) or {}
+    if not is_provisioning_enabled():
+        db.close()
+        return jsonify({"error":"Provisioning is disabled on this node"}), 503
     allowed, _ = can_create_vps()
-    if not allowed: return jsonify({"error":"Node full"}), 503
+    if not allowed:
+        db.close()
+        return jsonify({"error":"Node full"}), 503
     try:
-        cid, ssh = create_vps_container(
-            data.get("username","overflow"),
-            cpu_limit=int(data.get("cpu",4)),
-            ram_limit_mb=int(data.get("ram_mb",4096)),
-            disk_limit_gb=int(data.get("disk_gb",80))
-        )
-        return jsonify({"container_id":cid,"ssh_url":ssh})
+        # The receiving node's own plan is authoritative: peers cannot force a
+        # different CPU/RAM/disk mix onto this node.
+        cid, ssh = create_vps_container(data.get("username","overflow"))
+        plan = get_vps_plan(cid)
+        db.close()
+        return jsonify({"container_id":cid,"ssh_url":ssh,
+                        "plan_name":plan["plan_name"],
+                        "docker_enabled":plan["docker_enabled"]})
     except Exception as e:
+        db.close()
         return jsonify({"error":str(e)}), 500
 
 @app.route("/api/node/bootstrap_status")
@@ -1870,7 +2029,8 @@ def vps_stats_summary():
     if not current_user.is_admin: return jsonify({"error":"forbidden"}), 403
     db  = get_db()
     cnt = db.execute("SELECT COUNT(*) FROM vps WHERE status NOT IN ('failed','deleted')").fetchone()[0]
-    return jsonify({"vps_count":cnt,"max":MAX_VPS_PER_NODE})
+    return jsonify({"vps_count":cnt,"max":get_max_vps_per_node(),
+                    "plan":get_local_plan()})
 
 # ── Discord Integration ───────────────────────────────────────────────────────
 

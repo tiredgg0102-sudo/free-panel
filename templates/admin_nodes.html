@@ -1,8 +1,8 @@
 {% extends "base.html" %}
-{% block title %}Nodes — DeupGaming Admin{% endblock %}
+{% block title %}Nodes &amp; Plans — DeupGaming Admin{% endblock %}
 {% block head %}
 <style>
-.node-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(340px,1fr)); gap:1.25rem; margin-bottom:1.75rem; }
+.node-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(380px,1fr)); gap:1.25rem; margin-bottom:1.75rem; }
 .node-card {
   background:var(--bg-1); border:1px solid var(--border);
   border-radius:var(--radius-lg); padding:1.25rem; position:relative;
@@ -10,7 +10,7 @@
 .node-card.online  { border-color:rgba(63,185,80,.3); }
 .node-card.offline { border-color:rgba(248,81,73,.2); }
 .node-card.this-node { border-color:rgba(56,139,253,.35); background:rgba(56,139,253,.03); }
-.node-hdr { display:flex; align-items:center; justify-content:space-between; margin-bottom:1rem; }
+.node-hdr { display:flex; align-items:flex-start; justify-content:space-between; gap:.75rem; margin-bottom:.85rem; }
 .node-name { font-family:var(--mono); font-size:.82rem; font-weight:600; color:var(--text); }
 .node-url { font-family:var(--mono); font-size:.7rem; color:var(--text-3); margin-top:.15rem; word-break:break-all; }
 .node-stats { display:grid; grid-template-columns:repeat(3,1fr); gap:.65rem; margin:.85rem 0; }
@@ -19,26 +19,47 @@
 .ns-lbl { font-size:.65rem; color:var(--text-3); margin-top:.1rem; }
 .capacity-bar { margin:.65rem 0 .25rem; }
 .capacity-label { display:flex; justify-content:space-between; font-size:.7rem; color:var(--text-3); margin-bottom:.3rem; }
-.node-actions { display:flex; gap:.5rem; margin-top:1rem; padding-top:.85rem; border-top:1px solid var(--border); }
+.node-actions { display:flex; gap:.5rem; margin-top:1rem; padding-top:.85rem; border-top:1px solid var(--border); flex-wrap:wrap; }
 
-/* Bootstrap log box */
+.plan-chips { display:flex; flex-wrap:wrap; gap:.35rem; margin:.7rem 0; }
+.plan-chips .badge { font-size:.62rem; }
+
+.policy-form { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:.7rem; margin-top:.9rem; }
+.policy-form .wide { grid-column:1/-1; }
+.policy-form .form-input { padding:.45rem .55rem; font-size:.76rem; }
+.policy-form .form-label { font-size:.66rem; margin-bottom:.25rem; }
+.policy-form .form-help { font-size:.62rem; line-height:1.4; }
+.policy-form .check-row {
+  display:flex; align-items:center; gap:.45rem; font-size:.76rem;
+  color:var(--text-2); padding:.45rem .55rem; border:1px solid var(--border);
+  border-radius:var(--radius); background:var(--bg-2);
+}
+.policy-form .check-row input { accent-color:var(--accent); }
+details.policy-wrap { margin-top:.85rem; }
+details.policy-wrap > summary {
+  cursor:pointer; list-style:none; font-size:.72rem; font-weight:600;
+  color:var(--accent); user-select:none; padding:.4rem 0;
+}
+details.policy-wrap > summary::-webkit-details-marker { display:none; }
+details.policy-wrap > summary::before { content:'▸ '; }
+details.policy-wrap[open] > summary::before { content:'▾ '; }
+
 .bootstrap-log {
   margin-top:.85rem; background:var(--bg);
   border:1px solid var(--border); border-radius:var(--radius);
   padding:.65rem; font-family:var(--mono); font-size:.7rem;
-  color:var(--text-3); max-height:140px; overflow-y:auto; display:none;
+  color:var(--text-3); max-height:150px; overflow-y:auto; display:none;
 }
-
-/* Pair form */
 .pair-card { background:var(--bg-1); border:1px solid var(--border); border-radius:var(--radius-lg); padding:1.5rem; }
+.sync-note { font-size:.66rem; margin-top:.4rem; }
 </style>
 {% endblock %}
 {% block body %}
 <div class="page">
   <div class="page-hdr flex-b" style="margin-bottom:1.75rem;">
     <div>
-      <h1>Node mesh</h1>
-      <p>Manage linked nodes. New VPSes overflow automatically when a node hits {{ max_vps }}.</p>
+      <h1>Nodes &amp; provisioning plans</h1>
+      <p>Each node gives users exactly what its plan says. New plans apply to new VPSes only — existing instances are never rebuilt or removed.</p>
     </div>
     <a href="{{ url_for('admin') }}" class="btn btn-ghost btn-sm">← Admin panel</a>
   </div>
@@ -47,10 +68,16 @@
   <div class="alert {{ 'alert-success' if result[0] else 'alert-error' }}" style="margin-bottom:1.5rem;">
     {{ result[1] }}
     {% if result[0] %}
-    <div style="margin-top:.5rem;font-size:.75rem;opacity:.7;">LXD bootstrap is running in the background on the new node. Check the node card below for live logs.</div>
+    <div style="margin-top:.5rem;font-size:.75rem;opacity:.7;">Bootstrap is running in the background on the new node. Check the node card below for live logs.</div>
     {% endif %}
   </div>
   {% endif %}
+
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% for category, msg in messages %}
+    <div class="alert {{ 'alert-error' if category == 'error' else 'alert-success' }}" style="margin-bottom:1rem;">{{ msg }}</div>
+    {% endfor %}
+  {% endwith %}
 
   <!-- ── This node ─────────────────────────────────────────────────── -->
   <div class="node-grid" style="margin-bottom:1rem;">
@@ -65,16 +92,85 @@
 
       <div style="display:flex;align-items:center;gap:.6rem;margin-bottom:.85rem;flex-wrap:wrap;">
         <span class="badge badge-grey">Code: <span style="font-family:var(--mono);font-size:.72rem;letter-spacing:.05em;">{{ my_code }}</span></span>
-        <button class="btn btn-ghost btn-sm" onclick="navigator.clipboard.writeText('{{ my_code }}')">Copy code</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="navigator.clipboard.writeText('{{ my_code }}')">Copy code</button>
+      </div>
+
+      <div class="plan-chips">
+        <span class="badge {{ 'badge-green' if local_policy.enabled else 'badge-red' }}">{{ 'Provisioning on' if local_policy.enabled else 'Provisioning paused' }}</span>
+        <span class="badge {{ 'badge-green' if local_policy.docker_enabled else 'badge-grey' }}">{{ 'Docker preinstalled' if local_policy.docker_enabled else 'No Docker' }}</span>
+        <span class="badge {{ 'badge-blue' if local_policy.accept_overflow else 'badge-grey' }}">{{ 'Accepts overflow' if local_policy.accept_overflow else 'Overflow off' }}</span>
       </div>
 
       <div class="capacity-label">
         <span>VPS capacity</span>
-        <span id="thisVpsCount">—</span> / {{ max_vps }}
+        <span id="thisVpsCount">—</span> / {{ local_policy.max_vps }}
       </div>
       <div class="progress">
         <div class="progress-bar" id="thisVpsBar" style="width:0%"></div>
       </div>
+
+      <div style="font-size:.7rem;color:var(--text-3);margin-top:.55rem;">
+        {{ local_policy.plan_name }} &middot;
+        {{ local_policy.cpu_cores }} vCPU / {{ (local_policy.ram_mb / 1024) | round(1) }} GB RAM /
+        {{ local_policy.disk_gb }} GB disk &middot; {{ local_policy.extra_ports }} extra ports
+      </div>
+
+      <details class="policy-wrap" {{ 'open' if not local_policy.updated_at else '' }}>
+        <summary>Edit this node's plan</summary>
+        <form method="post" action="{{ url_for('admin_local_policy') }}" class="policy-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+          <div class="wide">
+            <label class="form-label" for="lp-name">Plan name</label>
+            <input id="lp-name" name="plan_name" class="form-input" maxlength="60"
+                   value="{{ local_policy.plan_name }}" placeholder="Docker VPS">
+            <div class="form-help">Shown to users as the instance type on their dashboard.</div>
+          </div>
+
+          <label class="check-row"><input type="checkbox" name="enabled" value="1" {{ 'checked' if local_policy.enabled }}> Accept new VPSes on this node</label>
+          <label class="check-row"><input type="checkbox" name="accept_overflow" value="1" {{ 'checked' if local_policy.accept_overflow }}> Accept overflow builds from peers</label>
+          <label class="check-row wide"><input type="checkbox" name="docker_enabled" value="1" {{ 'checked' if local_policy.docker_enabled }}> Preinstall Docker in every new VPS</label>
+
+          <div>
+            <label class="form-label" for="lp-cpu">vCPU cores</label>
+            <input id="lp-cpu" name="cpu_cores" type="number" min="1" max="256" class="form-input" value="{{ local_policy.cpu_cores }}">
+          </div>
+          <div>
+            <label class="form-label" for="lp-ram">RAM (MB)</label>
+            <input id="lp-ram" name="ram_mb" type="number" min="256" step="256" class="form-input" value="{{ local_policy.ram_mb }}">
+          </div>
+          <div>
+            <label class="form-label" for="lp-disk">Disk (GB)</label>
+            <input id="lp-disk" name="disk_gb" type="number" min="1" class="form-input" value="{{ local_policy.disk_gb }}">
+          </div>
+          <div>
+            <label class="form-label" for="lp-max">Max VPSes on this node</label>
+            <input id="lp-max" name="max_vps" type="number" min="1" class="form-input" value="{{ local_policy.max_vps }}">
+          </div>
+          <div>
+            <label class="form-label" for="lp-extra">Extra ports per VPS</label>
+            <input id="lp-extra" name="extra_ports" type="number" min="0" max="20" class="form-input" value="{{ local_policy.extra_ports }}">
+            <div class="form-help">0–20. Allocated from 11000–19999 at build time.</div>
+          </div>
+          <div>
+            <label class="form-label" for="lp-budget">Disk budget (GB)</label>
+            <input id="lp-budget" name="disk_budget_gb" type="number" min="1" class="form-input" value="{{ local_policy.disk_budget_gb }}">
+          </div>
+          <div>
+            <label class="form-label" for="lp-reserve">Minimum free disk (GB)</label>
+            <input id="lp-reserve" name="min_free_disk_gb" type="number" min="0" class="form-input" value="{{ local_policy.min_free_disk_gb }}">
+          </div>
+          <div>
+            <label class="form-label" for="lp-notes">Notes</label>
+            <input id="lp-notes" name="notes" class="form-input" maxlength="500" value="{{ local_policy.notes }}" placeholder="Optional internal note">
+          </div>
+
+          <div class="wide" style="display:flex;gap:.5rem;align-items:center;">
+            <button class="btn btn-primary btn-sm">Save local plan</button>
+            <span class="form-help" style="margin:0;">Applies to the next VPS created on this node.</span>
+          </div>
+        </form>
+      </details>
     </div>
   </div>
 
@@ -82,8 +178,9 @@
   {% if nodes %}
   <div class="node-grid">
     {% for n in nodes %}
+    {% set p = node_policies[n.id] %}
     {% set online = (now - n.last_seen) < 120 if n.last_seen else false %}
-    {% set cap_pct = ((n.vps_count / max_vps) * 100) | int %}
+    {% set cap_pct = ((n.vps_count / p.max_vps) * 100) | int if p.max_vps else 0 %}
     <div class="node-card {{ 'online' if online else 'offline' }}" id="nodeCard{{ n.id }}">
       <div class="node-hdr">
         <div>
@@ -108,35 +205,97 @@
         </div>
       </div>
 
+      <div class="plan-chips">
+        <span class="badge {{ 'badge-green' if p.enabled else 'badge-red' }}">{{ 'On' if p.enabled else 'Paused' }}</span>
+        <span class="badge {{ 'badge-green' if p.docker_enabled else 'badge-grey' }}">{{ 'Docker' if p.docker_enabled else 'No Docker' }}</span>
+        <span class="badge {{ 'badge-blue' if p.accept_overflow else 'badge-grey' }}">{{ 'Overflow' if p.accept_overflow else 'No overflow' }}</span>
+        <span class="badge badge-grey">{{ p.cpu_cores }}C / {{ (p.ram_mb / 1024) | round(1) }}G / {{ p.disk_gb }}G</span>
+        <span class="badge badge-grey">{{ p.extra_ports }} ports</span>
+      </div>
+
       <div class="capacity-label">
         <span>Capacity</span>
-        <span>{{ n.vps_count }} / {{ max_vps }} ({{ cap_pct }}%)</span>
+        <span>{{ n.vps_count }} / {{ p.max_vps }} ({{ cap_pct }}%)</span>
       </div>
       <div class="progress capacity-bar">
         <div class="progress-bar {{ 'danger' if cap_pct > 85 else 'warn' if cap_pct > 65 else '' }}"
-             style="width:{{ cap_pct }}%"></div>
+             style="width:{{ [cap_pct, 100] | min }}%"></div>
       </div>
 
       <div style="font-size:.7rem;color:var(--text-3);margin-top:.4rem;">
-        {% if online %}
-        Last seen {{ now - n.last_seen }}s ago
-        {% else %}
-        Offline — last seen {{ ((now - n.last_seen) / 60) | int }}m ago
-        {% endif %}
-        {% if n.bootstrapped %} &middot; <span style="color:var(--accent);">✓ LXD ready</span>{% else %} &middot; <span style="color:var(--warn);">Bootstrap pending</span>{% endif %}
-        {% if n.disk_gb %} &middot; {{ n.disk_gb }}GB disk{% endif %}
+        {% if online %}Last seen {{ now - n.last_seen }}s ago{% else %}Offline — last seen {{ ((now - n.last_seen) / 60) | int }}m ago{% endif %}
+        {% if n.bootstrapped %} &middot; <span style="color:var(--accent);">✓ ready</span>{% else %} &middot; <span style="color:var(--warn);">bootstrap pending</span>{% endif %}
+      </div>
+      <div class="sync-note {{ 'text-danger' if not n.policy_synced else '' }}" style="color:{{ 'var(--danger)' if not n.policy_synced else 'var(--text-3)' }};">
+        {% if n.policy_synced %}Plan synced with this node.{% else %}Plan saved here but not acknowledged by the node yet.{% endif %}
       </div>
 
       {% if not n.bootstrapped %}
-      <button class="btn btn-ghost btn-sm" style="margin-top:.65rem;" onclick="showBootLog({{ n.id }},'{{ n.url }}')">
-        View bootstrap logs
-      </button>
+      <button class="btn btn-ghost btn-sm" style="margin-top:.55rem;" onclick="showBootLog({{ n.id }},'{{ n.url }}')">View bootstrap logs</button>
       <div class="bootstrap-log" id="bootLog{{ n.id }}">Loading…</div>
       {% endif %}
 
+      <details class="policy-wrap">
+        <summary>Edit plan on this node</summary>
+        <form method="post" action="{{ url_for('admin_node_policy', node_id=n.id) }}" class="policy-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+          <div class="wide">
+            <label class="form-label" for="np-name-{{ n.id }}">Plan name</label>
+            <input id="np-name-{{ n.id }}" name="plan_name" class="form-input" maxlength="60" value="{{ p.plan_name }}">
+          </div>
+
+          <label class="check-row"><input type="checkbox" name="enabled" value="1" {{ 'checked' if p.enabled }}> Accept new VPSes</label>
+          <label class="check-row"><input type="checkbox" name="accept_overflow" value="1" {{ 'checked' if p.accept_overflow }}> Accept overflow builds</label>
+          <label class="check-row wide"><input type="checkbox" name="docker_enabled" value="1" {{ 'checked' if p.docker_enabled }}> Preinstall Docker in new VPSes</label>
+
+          <div>
+            <label class="form-label" for="np-cpu-{{ n.id }}">vCPU cores</label>
+            <input id="np-cpu-{{ n.id }}" name="cpu_cores" type="number" min="1" max="256" class="form-input" value="{{ p.cpu_cores }}">
+          </div>
+          <div>
+            <label class="form-label" for="np-ram-{{ n.id }}">RAM (MB)</label>
+            <input id="np-ram-{{ n.id }}" name="ram_mb" type="number" min="256" step="256" class="form-input" value="{{ p.ram_mb }}">
+          </div>
+          <div>
+            <label class="form-label" for="np-disk-{{ n.id }}">Disk (GB)</label>
+            <input id="np-disk-{{ n.id }}" name="disk_gb" type="number" min="1" class="form-input" value="{{ p.disk_gb }}">
+          </div>
+          <div>
+            <label class="form-label" for="np-max-{{ n.id }}">Max VPSes</label>
+            <input id="np-max-{{ n.id }}" name="max_vps" type="number" min="1" class="form-input" value="{{ p.max_vps }}">
+          </div>
+          <div>
+            <label class="form-label" for="np-extra-{{ n.id }}">Extra ports</label>
+            <input id="np-extra-{{ n.id }}" name="extra_ports" type="number" min="0" max="20" class="form-input" value="{{ p.extra_ports }}">
+          </div>
+          <div>
+            <label class="form-label" for="np-budget-{{ n.id }}">Disk budget (GB)</label>
+            <input id="np-budget-{{ n.id }}" name="disk_budget_gb" type="number" min="1" class="form-input" value="{{ p.disk_budget_gb }}">
+          </div>
+          <div>
+            <label class="form-label" for="np-reserve-{{ n.id }}">Min free disk (GB)</label>
+            <input id="np-reserve-{{ n.id }}" name="min_free_disk_gb" type="number" min="0" class="form-input" value="{{ p.min_free_disk_gb }}">
+          </div>
+          <div>
+            <label class="form-label" for="np-notes-{{ n.id }}">Notes</label>
+            <input id="np-notes-{{ n.id }}" name="notes" class="form-input" maxlength="500" value="{{ p.notes }}">
+          </div>
+
+          <div class="wide" style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;">
+            <button class="btn btn-primary btn-sm">Save &amp; push to node</button>
+            <span class="form-help" style="margin:0;">Stored here immediately; applied on the peer over the mesh API.</span>
+          </div>
+        </form>
+      </details>
+
       <div class="node-actions">
+        <form method="post" action="{{ url_for('admin_node_policy_sync', node_id=n.id) }}" style="margin:0;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="btn btn-ghost btn-sm">Pull current plan</button>
+        </form>
         <form method="post" action="{{ url_for('admin_node_remove', node_id=n.id) }}"
-              onsubmit="return confirm('Remove this node from mesh?')">
+              onsubmit="return confirm('Remove this node from the mesh? Existing VPSes on it are not deleted.')" style="margin:0;">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button class="btn btn-danger btn-sm">Remove</button>
         </form>
@@ -148,7 +307,7 @@
   {% else %}
   <div class="card" style="text-align:center;padding:2.5rem;margin-bottom:1.75rem;">
     <div style="font-size:2rem;margin-bottom:.75rem;opacity:.4;">🔗</div>
-    <div style="font-size:.88rem;color:var(--text-2);">No peer nodes linked yet. Pair a second node below to enable overflow VPS creation.</div>
+    <div style="font-size:.88rem;color:var(--text-2);">No peer nodes linked yet. Pair a second node below to manage its plan from here and enable overflow provisioning.</div>
   </div>
   {% endif %}
 
@@ -156,13 +315,13 @@
   <div class="pair-card">
     <div class="card-title">Link a new node</div>
     <p style="font-size:.82rem;color:var(--text-2);margin-bottom:1.25rem;line-height:1.6;">
-      On the second server, start deupgaming. Then enter its URL and the 8-digit code from its startup output.
-      This node will send a POST request to <code>/api/node/pair</code> on the remote node — if authentication passes,
-      both nodes are linked and LXD is bootstrapped automatically on this node.
+      On the second server, start the panel. Then enter its URL and the 8-digit code from its startup output.
+      This node sends a POST to <code>/api/node/pair</code> on the remote node. After pairing, each node keeps its own
+      plan — you can edit the peer's plan here, or leave it to that node's admin.
     </p>
     <form method="post" class="form-row" style="align-items:flex-end;">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <div class="form-group" style="margin:0;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="form-group" style="margin:0;">
         <label class="form-label">Remote node URL</label>
         <input name="remote_url" class="form-input" placeholder="https://node2.example.com">
       </div>
@@ -173,16 +332,13 @@
       <button type="submit" class="btn btn-primary">Link node</button>
     </form>
     <div style="margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border);font-size:.75rem;color:var(--text-3);">
-      The link runs: <code>POST {remote_url}/api/node/pair</code> with <code>Authorization: {code}</code>.
-      On success, LXD is initialised automatically on the new node: <code>lxd init --auto</code>,
-      <code>lxc image copy ubuntu:22.04 local: --alias ubuntu/22.04</code>,
-      <code>lxc storage create zfs-new zfs size=6144GB</code>.
+      The link runs <code>POST {remote_url}/api/node/pair</code> with <code>Authorization: {code}</code>.
+      Plans are exchanged over authenticated <code>/api/node/policy</code> calls using each node's shared secret.
     </div>
   </div>
 </div>
 
 <script>
-// ── Bootstrap log polling
 function showBootLog(nodeId, nodeUrl){
   const box = document.getElementById('bootLog'+nodeId);
   box.style.display = 'block';
@@ -198,13 +354,13 @@ function showBootLog(nodeId, nodeUrl){
   poll();
 }
 
-// ── This node VPS count from stats endpoint (best effort)
 fetch('/vps/stats_summary').then(r=>r.json()).then(d=>{
   const el = document.getElementById('thisVpsCount');
   const bar = document.getElementById('thisVpsBar');
   if(el && d.vps_count !== undefined){
     el.textContent = d.vps_count;
-    const pct = Math.round((d.vps_count / {{ max_vps }}) * 100);
+    const max = (d.plan && d.plan.max_vps) || {{ local_policy.max_vps }};
+    const pct = Math.min(100, Math.round((d.vps_count / max) * 100));
     bar.style.width = pct+'%';
     if(pct > 85) bar.classList.add('danger');
     else if(pct > 65) bar.classList.add('warn');

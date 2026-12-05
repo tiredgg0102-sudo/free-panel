@@ -333,7 +333,12 @@ def provision_nat(db, vps_id: int, container_id: str) -> dict:
     """
     if _chroot_mode():
         ssh_port = _next_ssh_port(db)
-        extra_ports = _next_extra_ports(db)
+        try:
+            import vps as _vps
+            extra_count = _vps.get_extra_ports_per_vps()
+        except Exception:
+            extra_count = EXTRA_PORTS_PER_VPS
+        extra_ports = _next_extra_ports(db, extra_count) if extra_count else []
         container_ip = "127.0.0.1"     # informational only
         db.execute(
             "INSERT INTO nat_rules(vps_id, container_id, container_ip, ssh_port, "
@@ -369,7 +374,12 @@ def provision_nat(db, vps_id: int, container_id: str) -> dict:
         )
 
     ssh_port   = _next_ssh_port(db)
-    extra_ports = _next_extra_ports(db)
+    try:
+        import vps as _vps
+        extra_count = _vps.get_extra_ports_per_vps()
+    except Exception:
+        extra_count = EXTRA_PORTS_PER_VPS
+    extra_ports = _next_extra_ports(db, extra_count) if extra_count else []
 
     add_nat_rules(container_id, container_ip, ssh_port, extra_ports)
 

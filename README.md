@@ -99,6 +99,30 @@ they never touch security configuration, limits, sessions or audit history.
 Themes and preferences are not written to `localStorage` — only the panel
 session cookie identifies the administrator.
 
+## Per-node provisioning plans
+
+Every node has its own plan under **Nodes & Plans** (`/admin/nodes`). The plan
+decides what a *new* VPS on that node receives:
+
+| Field | Effect |
+| --- | --- |
+| Plan name | Label shown to the user on their dashboard |
+| Provisioning enabled | Pause all new VPS creation on the node |
+| Accept overflow | Allow peers to place overflow VPSes here |
+| Docker preinstall | Copy Docker into the new rootfs (or strip it when off) |
+| vCPU / RAM / disk | Defaults recorded for each new VPS |
+| Max VPS | Capacity cap for the node |
+| Extra ports | Ports allocated per VPS (0–20) |
+| Disk budget / reserve | Allocation ceiling and host free-space reserve |
+| Notes | Internal memo; never shown to users |
+
+Plans live in the local `node_policy` table and are mirrored per paired node in
+the `nodes` table. The primary can edit a peer's plan and push it over the
+authenticated `/api/node/policy` mesh endpoint; **Pull current plan** refreshes
+the local copy. A plan change only affects the next VPS — existing VPSes keep
+the CPU/RAM/disk/Docker values recorded when they were built, so legacy
+LXC-era and chroot instances keep working unchanged.
+
 ## How a VPS is built (chroot backend)
 
 ```
@@ -114,8 +138,8 @@ session cookie identifies the administrator.
   customer's own VPS via an unprivileged gateway.
 - `nat.py` allocates a public port (`10000–10999`); the jailed `sshd` binds it
   directly on the host, so no iptables DNAT is used.
-- Extra ports (`11000–19999`) are recorded for display; users can bind them
-  directly from inside their VPS.
+- Extra ports (`11000–19999`, count set per node plan) are recorded for
+  display; users can bind them directly from inside their VPS.
 - `start` / `stop` / `suspend` start, kill or `SIGSTOP` every process whose
   `/proc/<pid>/root` is that VPS directory, plus the jailed `sshd` pidfile and
   its process tree. The pidfile fallback keeps status and stop/start correct on
@@ -187,7 +211,7 @@ upgrades. Do not enable it while the origin port is directly reachable.
 | `PANEL_PORT` / `PANEL_HOST` | `5000` / `0.0.0.0` | panel listener |
 | `VPS_CHROOT_ROOT` | `/var/lib/deup-vps` | backend data directory |
 | `VPS_BACKEND` | `chroot` | backend selector |
-| `MIN_FREE_DISK_GB` | `5` | host disk reserve before refusing new VPS |
+| `MIN_FREE_DISK_GB` | `5` | seeds the node plan's host disk reserve (per-node override in Nodes & Plans) |
 | `CLOUDFLARE_TOKEN` | unset | tunnel token for unattended `--cloudflare` setup |
 | `IP_ABUSE_CHECK_ENABLED` | unset (off) | block multiple VPSes from one IP (breaks behind NAT/shared hosting) |
 | `IP_INTEL_ENABLED` | unset | enables external IP lookups |

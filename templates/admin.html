@@ -85,8 +85,8 @@
         <div style="display:flex;flex-direction:column;gap:.42rem;font-size:.76rem;color:var(--text-2);">
           <div class="flex-b"><span>SSH ports</span><code>10000–10999</code></div>
           <div class="flex-b"><span>Extra ports</span><code>11000–19999</code></div>
-          <div class="flex-b"><span>Per VPS</span><code>1 SSH + 5 extra</code></div>
-          <div class="flex-b"><span>Containers</span><span class="badge badge-green">{{ host.backend or 'docker' }}</span></div>
+          <div class="flex-b"><span>Per VPS</span><code>1 SSH + {{ host.extra_ports }} extra</code></div>
+          <div class="flex-b"><span>Containers</span><span class="badge badge-green">{{ host.plan_name or 'Docker VPS' }}</span></div>
           <div class="flex-b"><span>KVM / QEMU</span><span class="badge {{ 'badge-green' if host_kvm else 'badge-red' }}">{{ 'available' if host_kvm else 'blocked by policy' }}</span></div>
         </div>
         <hr class="divider">
@@ -170,7 +170,12 @@
             <td class="mono" style="font-size:.72rem;">{{ v.container_id[:22] }}</td>
             <td><span class="badge {{ v.status|status_class }}">{{ v.status }}</span></td>
             <td class="mono" style="color:var(--accent);" data-sort-value="{{ nr.ssh_port if nr else 0 }}">{{ nr.ssh_port if nr else '—' }}</td>
-            <td><span class="badge badge-green">Docker</span> <span class="badge badge-red">No QEMU</span></td>
+            <td>
+              {% set vp = vps_plans.get(v.container_id) %}
+              <span class="badge {{ 'badge-green' if vp and vp.docker_enabled else 'badge-grey' }}">{{ vp.plan_name if vp else 'Docker VPS' }}</span>
+              {% if vp and vp.docker_enabled %}<span class="badge badge-green">Docker</span>{% endif %}
+              <span class="badge badge-red">No QEMU</span>
+            </td>
             <td>
               <div class="btn-group">
                 {% if v.status == 'running' %}

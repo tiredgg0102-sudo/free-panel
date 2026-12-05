@@ -44,6 +44,8 @@ import subprocess
 import time
 import urllib.request
 
+import node_policy
+
 try:
     from brand import brand_container
 except Exception:                                     # pragma: no cover
@@ -820,9 +822,16 @@ def _get_config(key: str, default: str) -> str:
         return default
 
 
-def get_free_vps_cpu()  -> int:  return int(_get_config("vps_cpu_cores", "4"))
-def get_free_vps_ram()  -> int:  return int(_get_config("vps_ram_gb", "4")) * 1024
-def get_free_vps_disk() -> int:  return int(_get_config("vps_disk_gb", "80"))
+def get_local_plan() -> dict:
+    """Provisioning plan configured for this node in the admin panel."""
+    return node_policy.read_local(DB)
+
+
+def get_free_vps_cpu()  -> int:  return int(get_local_plan()["cpu_cores"])
+def get_free_vps_ram()  -> int:  return int(get_local_plan()["ram_mb"])
+def get_free_vps_disk() -> int:  return int(get_local_plan()["disk_gb"])
+def get_extra_ports_per_vps() -> int: return int(get_local_plan()["extra_ports"])
+def is_provisioning_enabled() -> bool: return bool(get_local_plan()["enabled"])
 
 
 # ── KVM ─────────────────────────────────────────────────────────────────────
@@ -864,14 +873,19 @@ def get_host_capacity() -> dict:
     except Exception:
         pass
 
+    policy = get_local_plan()
     return {
         "cpu_cores":         cpu_cores,
         "ram_mb":            ram_mb,
-        "disk_budget_gb":    TOTAL_DISK_BUDGET_GB,
+        "disk_budget_gb":    policy["disk_budget_gb"],
         "disk_allocated_gb": get_allocated_disk_gb(),
         "real_disk_gb":      real_disk_gb,
         "real_free_gb":      real_free_gb,
         "backend":           BACKEND,
+        "docker_enabled":    bool(policy["docker_enabled"]),
+        "plan_name":         policy["plan_name"],
+        "max_vps":           policy["max_vps"],
+        "extra_ports":       policy["extra_ports"],
     }
 
 
@@ -886,8 +900,11 @@ def get_allocated_disk_gb() -> int:
 
 
 def can_allocate_disk(additional_gb: int):
+    policy = get_local_plan()
+    budget = int(policy["disk_budget_gb"])
+    reserve = int(policy["min_free_disk_gb"])
     allocated = get_allocated_disk_gb()
-    budget_ok = (allocated + additional_gb) <= TOTAL_DISK_BUDGET_GB
+    budget_ok = (allocated + additional_gb) <= budget
 
     real_free_gb = None
     try:
@@ -896,15 +913,15 @@ def can_allocate_disk(additional_gb: int):
     except Exception:
         pass
 
-    safety_ok = real_free_gb is None or real_free_gb >= MIN_FREE_DISK_GB
+    safety_ok = real_free_gb is None or real_free_gb >= reserve
     if not safety_ok:
-        return False, allocated, TOTAL_DISK_BUDGET_GB, (
+        return False, allocated, budget, (
             f"Only {real_free_gb}GB free on the host disk "
-            f"(keeping {MIN_FREE_DISK_GB}GB reserve). Free up space first."
+            f"(keeping {reserve}GB reserve). Free up space first."
         )
     if not budget_ok:
-        return False, allocated, TOTAL_DISK_BUDGET_GB, None
-    return True, allocated, TOTAL_DISK_BUDGET_GB, None
+        return False, allocated, budget, None
+    return True, allocated, budget, None
 
 
 def count_all_vps() -> int:
@@ -919,12 +936,14 @@ def count_all_vps() -> int:
 
 def get_max_vps_per_node():
     try:
-        return int(_get_config("vps_max_per_node", str(MAX_VPS_PER_NODE)))
+        return int(get_local_plan()["max_vps"])
     except Exception:
         return MAX_VPS_PER_NODE
 
 
 def can_create_vps():
+    if not is_provisioning_enabled():
+        return False, count_all_vps()
     current = count_all_vps()
     return current < get_max_vps_per_node(), current
 
@@ -1262,6 +1281,49 @@ def _install_docker_in_root(root: str) -> bool:
         except Exception:
             pass
     return os.path.isfile(os.path.join(root, "usr", "bin", "docker"))
+
+
+_DOCKER_BINARIES = (
+    "usr/bin/docker", "usr/bin/dockerd", "usr/bin/containerd",
+    "usr/bin/containerd-shim", "usr/bin/containerd-shim-runc-v2",
+    "usr/bin/runc", "usr/bin/docker-init", "usr/bin/docker-proxy",
+    "usr/sbin/dockerd", "usr/local/bin/docker", "usr/local/bin/dockerd",
+)
+
+_DOCKER_DIRS = (
+    "etc/docker", "var/lib/docker", "var/lib/containerd",
+    "usr/libexec/docker", "run/docker", "run/containerd",
+)
+
+
+def _strip_docker_from_root(root: str) -> int:
+    """Remove Docker/containerd from a VPS copy when the plan disables it."""
+    removed = 0
+    for rel in _DOCKER_BINARIES:
+        path = os.path.join(root, rel)
+        try:
+            if os.path.lexists(path) and not os.path.isdir(path):
+                os.remove(path)
+                removed += 1
+        except OSError:
+            pass
+    for rel in _DOCKER_DIRS:
+        path = os.path.join(root, rel)
+        try:
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors=True)
+                removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def _apply_docker_policy(root: str, enabled: bool) -> bool:
+    """Make the new VPS match the node plan's Docker setting."""
+    if enabled:
+        return _install_docker_in_root(root)
+    _strip_docker_from_root(root)
+    return False
 
 
 def _strip_qemu_from_root(root: str) -> int:
@@ -2001,11 +2063,19 @@ def reset_root_password(container_id: str) -> str:
 
 
 def _create_raw(username: str, cpu: int, ram_mb: int, disk_gb: int,
-                image: str = IMAGE_ALIAS) -> dict:
+                image: str = IMAGE_ALIAS,
+                docker_enabled: bool = None,
+                plan_name: str = None) -> dict:
     if not base_rootfs_ready():
         if not ensure_base_rootfs():
             return {"error": "Base rootfs is not ready and could not be built. "
                              "Check internet access, then retry."}
+
+    policy = get_local_plan()
+    if docker_enabled is None:
+        docker_enabled = bool(policy["docker_enabled"])
+    if plan_name is None:
+        plan_name = policy["plan_name"]
 
     password = generate_password()
     name = f"vps-{username}-{secrets.token_hex(3)}"
@@ -2019,6 +2089,13 @@ def _create_raw(username: str, cpu: int, ram_mb: int, disk_gb: int,
         res = _run(["cp", "-a", "--reflink=auto", BASE_ROOT + "/.", tmp], timeout=900)
         if res.returncode != 0:
             shutil.copytree(BASE_ROOT, tmp, symlinks=True, dirs_exist_ok=True)
+
+        # The plan decides whether this VPS ships with Docker.  Existing VPSes
+        # are never touched by a later policy change.
+        try:
+            _apply_docker_policy(tmp, bool(docker_enabled))
+        except Exception as e:
+            print(f"[vps] docker policy failed for {name}: {e}")
 
         tmpname = os.path.basename(tmp)
         _setup_guest_identity(tmpname)
@@ -2045,11 +2122,31 @@ def _create_raw(username: str, cpu: int, ram_mb: int, disk_gb: int,
             "port": None,
             "state": "stopped",
             "created": int(time.time()),
+            "docker_enabled": 1 if docker_enabled else 0,
+            "plan_name": plan_name,
+            "backend": BACKEND,
         })
         return {"container_id": name, "password": password, "status": "stopped"}
     except Exception as e:
         shutil.rmtree(tmp, ignore_errors=True)
         return {"error": str(e)}
+
+
+def get_vps_plan(container_id: str) -> dict:
+    """Plan metadata recorded when the VPS was created.
+
+    Old VPSes have no plan fields; they default to Docker-ready, which is what
+    the panel shipped before per-node plans existed.
+    """
+    meta = _load_meta(container_id) or {}
+    return {
+        "plan_name": meta.get("plan_name") or "Docker VPS",
+        "docker_enabled": bool(meta.get("docker_enabled", 1)),
+        "backend": meta.get("backend") or BACKEND,
+        "cpu_cores": int(meta.get("cpu", get_free_vps_cpu())),
+        "ram_mb": int(meta.get("ram_mb", get_free_vps_ram())),
+        "disk_gb": int(meta.get("disk_gb", get_free_vps_disk())),
+    }
 
 
 def create_vps_container(
@@ -2059,18 +2156,29 @@ def create_vps_container(
     disk_limit_gb: int = None,
     image: str = IMAGE_ALIAS,
     kvm_enabled: bool = False,
+    docker_enabled: bool = None,
+    plan_name: str = None,
 ):
     """Create a chroot VPS.  Returns ``(container_id, None)``.
 
     SSHX links are no longer created at provision time.  They are issued as
     short-lived, authorized sessions by ``sshx_manager`` on demand.
     """
-    cpu  = cpu_limit    if cpu_limit    is not None else get_free_vps_cpu()
-    ram  = ram_limit_mb if ram_limit_mb is not None else get_free_vps_ram()
-    disk = disk_limit_gb if disk_limit_gb is not None else get_free_vps_disk()
+    policy = get_local_plan()
+    cpu  = cpu_limit    if cpu_limit    is not None else policy["cpu_cores"]
+    ram  = ram_limit_mb if ram_limit_mb is not None else policy["ram_mb"]
+    disk = disk_limit_gb if disk_limit_gb is not None else policy["disk_gb"]
+    if docker_enabled is None:
+        docker_enabled = bool(policy["docker_enabled"])
+    if plan_name is None:
+        plan_name = policy["plan_name"]
 
     allowed, current = can_create_vps()
     if not allowed:
+        if not policy["enabled"]:
+            raise RuntimeError(
+                "New VPS provisioning is disabled on this node by the admin plan."
+            )
         raise RuntimeError(
             f"Node VPS limit reached ({current}/{get_max_vps_per_node()}). "
             "No new VPS can be created until existing ones are deleted."
@@ -2080,7 +2188,8 @@ def create_vps_container(
     if not ok:
         raise RuntimeError(why or f"Not enough disk budget ({allocated}/{budget} GB used).")
 
-    result = _create_raw(username, cpu, ram, disk, image)
+    result = _create_raw(username, cpu, ram, disk, image,
+                         docker_enabled=docker_enabled, plan_name=plan_name)
     if "error" in result:
         raise RuntimeError(result["error"])
 
@@ -2127,6 +2236,7 @@ def get_vps_specs(container_id: str) -> dict | None:
 
 
 def reinstall_vps(container_id: str, username: str, kvm_enabled: bool = False):
+    plan = get_vps_plan(container_id)
     specs = get_vps_specs(container_id) or {
         "cpu_cores": get_free_vps_cpu(),
         "ram_mb":    get_free_vps_ram(),
@@ -2142,6 +2252,8 @@ def reinstall_vps(container_id: str, username: str, kvm_enabled: bool = False):
         ram_limit_mb=specs["ram_mb"],
         disk_limit_gb=specs["disk_gb"],
         kvm_enabled=kvm_enabled,
+        docker_enabled=plan["docker_enabled"],
+        plan_name=plan["plan_name"],
     )
 
 

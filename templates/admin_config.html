@@ -81,24 +81,19 @@
     </form>
   </div>
 
-  <!-- Per-node limits -->
+  <!-- Per-node plans -->
   <div class="card card-sm">
-    <div class="card-title">Per-node VPS limits</div>
-    <p class="form-help" style="margin-bottom:1rem;">Set different limits for each linked node. Overrides global defaults for that node only.</p>
-    <form method="post" action="{{ url_for('admin_node_limits', node_id=nodes[0].id) if nodes else '#' }}" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:1rem;">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      {% for n in nodes %}
-      <div style="border:1px solid var(--border);border-radius:var(--radius);padding:1rem;background:var(--bg-1);">
-        <div style="font-weight:600;margin-bottom:.5rem;">{{ n.label or ('Node #' ~ n.id) }}</div>
-        <div style="font-size:.72rem;color:var(--text-3);margin-bottom:.5rem;">{{ n.url }}</div>
-        <input name="max_vps" class="form-input" placeholder="max VPS" value="{{ n.max_vps or 10 }}">
-        <input name="cpu_limit_cores" class="form-input" placeholder="CPU cores" value="{{ n.cpu_limit_cores or 4 }}">
-        <input name="ram_limit_mb" class="form-input" placeholder="RAM MB" value="{{ n.ram_limit_mb or 4096 }}">
-        <input name="disk_limit_gb" class="form-input" placeholder="Disk GB" value="{{ n.disk_limit_gb or 80 }}">
-        <button class="btn btn-primary btn-sm" style="margin-top:.5rem;">Save {{ n.label or ('Node #' ~ n.id) }}</button>
-      </div>
-      {% endfor %}
-    </form>
+    <div class="card-title">Per-node provisioning plans</div>
+    <p class="form-help" style="margin-bottom:1rem;">
+      The global values above are the fallback for nodes that do not have a saved plan.
+      Each node's actual CPU/RAM/disk defaults, Docker setting, extra ports and
+      capacity live in <strong>Nodes &amp; Plans</strong>. Existing VPSes are never
+      changed when a plan is edited.
+    </p>
+    <div style="display:flex;gap:.5rem;flex-wrap:wrap;">
+      <a href="{{ url_for('admin_nodes') }}" class="btn btn-primary btn-sm">Open Nodes &amp; Plans</a>
+      <span class="badge badge-grey" style="align-self:center;">This node: {{ local_policy.plan_name }} &middot; {{ local_policy.cpu_cores }} vCPU / {{ (local_policy.ram_mb / 1024) | round(1) }} GB / {{ local_policy.disk_gb }} GB &middot; {{ local_policy.max_vps }} max VPS</span>
+    </div>
   </div>
 
   <div style="margin-top:2rem;padding-top:1rem;border-top:1px solid var(--border);font-size:.75rem;color:var(--text-3);">
