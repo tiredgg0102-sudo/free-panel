@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block title %}Security Center — DeupGaming{% endblock %}
+{% block page_title %}Security Center{% endblock %}
+{% block page_subtitle %}Sessions, bans and privileged activity{% endblock %}
+{% block body %}
+<div class="page">
+  <div class="page-hdr">
+    <div>
+      <div class="eyebrow">Security</div>
+      <h1>Security Center</h1>
+      <p>Operational security view. Controls that change behaviour stay on their dedicated pages; this page reports real state.</p>
+    </div>
+    <div class="btn-group">
+      <a href="{{ url_for('admin_sshx') }}" class="btn btn-primary btn-sm"><svg class="ico"><use href="#i-key"/></svg>Session controls</a>
+      <a href="{{ url_for('admin_audit') }}" class="btn btn-ghost btn-sm"><svg class="ico"><use href="#i-audit"/></svg>Audit logs</a>
+    </div>
+  </div>
+
+  <div class="stat-grid">
+    <div class="stat">
+      <div class="stat-label"><svg class="ico"><use href="#i-key"/></svg>Active sessions</div>
+      <div class="stat-value">{{ ssh_stats.get('active', 0) }}</div>
+      <div class="stat-sub">Expired {{ ssh_stats.get('expired', 0) }} · revoked {{ ssh_stats.get('revoked', 0) }}</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label"><svg class="ico"><use href="#i-ban"/></svg>Denied auth</div>
+      <div class="stat-value">{{ ssh_stats.get('denied', 0) }}</div>
+      <div class="stat-sub">Failed sessions {{ ssh_stats.get('failed', 0) }}</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label"><svg class="ico"><use href="#i-users"/></svg>Suspended users</div>
+      <div class="stat-value">{{ suspended }}</div>
+      <div class="stat-sub">Blocked from creating sessions</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label"><svg class="ico"><use href="#i-server"/></svg>Failed VPS</div>
+      <div class="stat-value" style="color:{{ 'var(--danger)' if failed else 'var(--text)' }};">{{ failed }}</div>
+      <div class="stat-sub">Containers needing attention</div>
+    </div>
+  </div>
+
+  <div class="grid-2" style="margin-top:1rem;">
+    <div class="card">
+      <div class="card-title"><svg class="ico"><use href="#i-shield"/></svg>Session gateway</div>
+      <div style="display:flex;flex-direction:column;gap:.45rem;font-size:.76rem;color:var(--text-2);">
+        <div class="flex-b"><span>Global access</span><span class="badge {{ 'badge-green' if ssh_enabled else 'badge-red' }}">{{ 'enabled' if ssh_enabled else 'disabled' }}</span></div>
+        <div class="flex-b"><span>Containment</span><span class="badge {{ 'badge-red' if ssh_contained else 'badge-green' }}">{{ 'active' if ssh_contained else 'clear' }}</span></div>
+        <div class="flex-b"><span>Idle timeout</span><span class="mono">{{ ssh_stats.get('idle_timeout', '—') }}s</span></div>
+      </div>
+      <hr class="divider">
+      <p class="text-xs text-muted">Session links are short-lived bearer credentials. They are never written to the browser, localStorage or audit logs.</p>
+      <a href="{{ url_for('admin_sshx') }}" class="btn btn-ghost btn-sm" style="margin-top:.7rem;">Review sessions and policy</a>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><svg class="ico"><use href="#i-audit"/></svg>Recent privileged activity</div>
+      {% if recent %}
+      <div style="display:flex;flex-direction:column;gap:.45rem;">
+        {% for a in recent %}
+        <div class="flex-b" style="font-size:.72rem;gap:.5rem;">
+          <span class="truncate"><code>{{ a.action }}</code>{% if a.target %} <span class="text-muted">· {{ a.target }}</span>{% endif %}</span>
+          <span class="mono nowrap text-muted" style="font-size:.63rem;">{{ a.username or 'system' }} · {{ a.created_at|strftime }}</span>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="empty" style="padding:1.2rem;">No privileged actions recorded.</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:.9rem;">
+    <div class="flex-b" style="margin-bottom:.8rem;">
+      <div class="card-title" style="margin:0;"><svg class="ico"><use href="#i-ban"/></svg>Banned IPs</div>
+      <span class="text-xs text-muted">{{ bans|length }} shown</span>
+    </div>
+    <div class="table-wrap" style="border:none;">
+      <table data-sortable data-filter-table>
+        <thead><tr>
+          <th class="sortable">IP <span class="sort-ind">↕</span></th>
+          <th class="sortable">Reason <span class="sort-ind">↕</span></th>
+          <th class="sortable" data-sort="num">Banned at <span class="sort-ind">↕</span></th>
+          <th></th>
+        </tr></thead>
+        <tbody>
+          {% for b in bans %}
+          <tr>
+            <td class="mono" style="color:var(--accent);">{{ b.ip }}</td>
+            <td style="font-size:.74rem;">{{ b.reason or '—' }}</td>
+            <td class="mono" style="font-size:.66rem;color:var(--text-3);" data-sort-value="{{ b.created_at }}">{{ b.created_at | strftime }}</td>
+            <td>
+              <form method="post" action="{{ url_for('admin_ip_unban', ban_id=b.id) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="btn btn-ghost btn-xs">Unban</button>
+              </form>
+            </td>
+          </tr>
+          {% else %}
+          <tr class="table-empty-row"><td colspan="4" class="table-empty">No banned IPs.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}

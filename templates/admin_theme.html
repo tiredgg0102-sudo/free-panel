@@ -1,0 +1,348 @@
+{% extends "base.html" %}
+{% block title %}Theme Studio — DeupGaming{% endblock %}
+{% block page_title %}Theme Studio{% endblock %}
+{% block page_subtitle %}Appearance is scoped to your administrator account{% endblock %}
+{% block body %}
+<div class="page">
+
+  <div class="page-hdr">
+    <div>
+      <div class="eyebrow">Appearance</div>
+      <h1>Theme Studio</h1>
+      <p>Pick a built-in theme or build your own. Themes only change presentation — they never touch security, limits or account data.</p>
+    </div>
+    <div class="btn-group">
+      <a href="{{ url_for('admin_preferences') }}" class="btn btn-ghost btn-sm"><svg class="ico"><use href="#i-settings"/></svg>System Preferences</a>
+    </div>
+  </div>
+
+  <!-- Built-in themes -->
+  <div class="card" style="margin-bottom:1rem;">
+    <div class="flex-b" style="margin-bottom:.9rem;">
+      <div class="card-title" style="margin:0;"><svg class="ico"><use href="#i-palette"/></svg>Built-in themes</div>
+      <span class="text-xs text-muted">{{ builtin_themes|length }} presets</span>
+    </div>
+    <div class="theme-grid">
+      {% for t in builtin_themes %}
+      {% set v = t.vars %}
+      <div class="theme-card {{ 'chosen' if active_theme_id == t.id }}">
+        <div class="theme-preview" style="background:{{ v['bg'] }};">
+          <div class="tp-side" style="background:{{ v['sidebar-bg'] }};border:1px solid {{ v['border'] }};"></div>
+          <div class="tp-body">
+            <div class="tp-line wide" style="background:{{ v['text'] }};opacity:.7;"></div>
+            <div class="tp-line mid" style="background:{{ v['text-3'] }};"></div>
+            <div style="display:flex;gap:.3rem;margin-top:auto;">
+              <div style="flex:1;height:22px;border-radius:5px;background:{{ v['bg-1'] }};border:1px solid {{ v['border'] }};"></div>
+              <div style="width:26px;height:22px;border-radius:5px;background:{{ v['accent'] }};"></div>
+            </div>
+          </div>
+        </div>
+        <div class="theme-card-foot">
+          <div>
+            <strong>{{ t.name }}</strong>
+            <small>{{ t.description }}</small>
+          </div>
+          {% if active_theme_id == t.id %}
+          <span class="badge badge-green">Active</span>
+          {% else %}
+          <form method="post" action="{{ url_for('admin_theme_select') }}" style="margin:0;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="theme_id" value="{{ t.id }}">
+            <input type="hidden" name="next" value="/admin/theme">
+            <button class="btn btn-ghost btn-xs">Apply</button>
+          </form>
+          {% endif %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="grid-2" style="align-items:start;">
+
+    <!-- Editor -->
+    <div class="card editor-panel" id="editorCard">
+      <div class="flex-b" style="margin-bottom:.9rem;">
+        <div class="card-title" style="margin:0;"><svg class="ico"><use href="#i-sliders"/></svg><span id="editorTitle">Create custom theme</span></div>
+        <button type="button" class="btn btn-ghost btn-xs" id="resetEditor">Reset</button>
+      </div>
+
+      <div class="theme-preview" id="livePreview" style="height:128px;border-radius:var(--r-lg);border:1px solid var(--border);margin-bottom:1rem;background:#0a0e17;">
+        <div class="tp-side" id="lpSide" style="background:#0c111b;border:1px solid #1f2d45;"></div>
+        <div class="tp-body">
+          <div class="tp-line wide" id="lpText" style="background:#dce8f5;opacity:.75;"></div>
+          <div class="tp-line mid" id="lpMuted" style="background:#3d5270;"></div>
+          <div style="display:flex;gap:.35rem;margin-top:auto;">
+            <div id="lpCard" style="flex:1;height:32px;border-radius:6px;background:#0f1520;border:1px solid #1f2d45;"></div>
+            <div id="lpAccent" style="width:54px;height:32px;border-radius:6px;background:#3fb950;"></div>
+          </div>
+          <div id="lpSecondary" style="height:6px;width:36px;border-radius:99px;background:#4493f8;"></div>
+        </div>
+      </div>
+
+      <form method="post" action="{{ url_for('admin_theme_custom') }}" id="themeForm">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="theme_id" id="editThemeId" value="">
+        <div class="form-group">
+          <label class="form-label" for="theme-name">Theme name</label>
+          <input class="form-input" id="theme-name" name="name" maxlength="48" placeholder="My operations theme" required>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="theme-base">Base palette</label>
+            <select class="form-select" id="theme-base" name="base">
+              <option value="midnight">Dark base</option>
+              <option value="light-minimal">Light base</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="theme-radius">Corner radius <span class="text-muted mono" id="radiusOut">6px</span></label>
+            <input class="form-input" id="theme-radius" name="radius" type="range" min="0" max="16" value="6" style="padding:.35rem .2rem;">
+          </div>
+        </div>
+
+        <div class="grid-2" style="gap:.7rem;">
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" for="theme-accent">Accent</label>
+            <div class="color-field">
+              <input type="color" id="theme-accent-pick" value="#3fb950" aria-label="Accent colour picker">
+              <input class="form-input mono" id="theme-accent" name="accent" value="#3fb950" maxlength="32">
+            </div>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" for="theme-secondary">Secondary</label>
+            <div class="color-field">
+              <input type="color" id="theme-secondary-pick" value="#4493f8" aria-label="Secondary colour picker">
+              <input class="form-input mono" id="theme-secondary" name="secondary" value="#4493f8" maxlength="32">
+            </div>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" for="theme-bg">Background</label>
+            <div class="color-field">
+              <input type="color" id="theme-bg-pick" value="#0a0e17" aria-label="Background colour picker">
+              <input class="form-input mono" id="theme-bg" name="bg" value="#0a0e17" maxlength="32">
+            </div>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" for="theme-sidebar">Sidebar</label>
+            <div class="color-field">
+              <input type="color" id="theme-sidebar-pick" value="#0c111b" aria-label="Sidebar colour picker">
+              <input class="form-input mono" id="theme-sidebar" name="sidebar" value="#0c111b" maxlength="32">
+            </div>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" for="theme-card">Card surface</label>
+            <div class="color-field">
+              <input type="color" id="theme-card-pick" value="#0f1520" aria-label="Card colour picker">
+              <input class="form-input mono" id="theme-card" name="card" value="#0f1520" maxlength="32">
+            </div>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" for="theme-text">Text</label>
+            <div class="color-field">
+              <input type="color" id="theme-text-pick" value="#dce8f5" aria-label="Text colour picker">
+              <input class="form-input mono" id="theme-text" name="text" value="#dce8f5" maxlength="32">
+            </div>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" for="theme-border">Borders</label>
+            <div class="color-field">
+              <input type="color" id="theme-border-pick" value="#1f2d45" aria-label="Border colour picker">
+              <input class="form-input mono" id="theme-border" name="border" value="#1f2d45" maxlength="32">
+            </div>
+          </div>
+        </div>
+
+        <div class="btn-group" style="margin-top:1rem;">
+          <button type="submit" class="btn btn-primary" name="apply" value="0">Save theme</button>
+          <button type="submit" class="btn btn-ghost" name="apply" value="1">Save &amp; apply</button>
+        </div>
+        <p class="form-hint">Colours are validated server-side. Derived shades and glows are generated automatically so the theme stays coherent.</p>
+      </form>
+    </div>
+
+    <!-- Custom themes + import -->
+    <div>
+      <div class="card" style="margin-bottom:1rem;">
+        <div class="flex-b" style="margin-bottom:.8rem;">
+          <div class="card-title" style="margin:0;"><svg class="ico"><use href="#i-palette"/></svg>Your custom themes</div>
+          <span class="text-xs text-muted">{{ custom_themes|length }} saved</span>
+        </div>
+        {% if custom_themes %}
+        <div style="display:flex;flex-direction:column;gap:.55rem;">
+          {% for row in custom_themes %}
+          {% set cfg = row.config|fromjson %}
+          {% set v = cfg.get('vars', {}) %}
+          {% set tid = 'custom-' ~ row.id %}
+          <div class="card card-sm" style="border-color:{{ 'var(--accent)' if active_theme_id == tid else 'var(--border)' }};">
+            <div class="flex-b gap-sm" style="flex-wrap:wrap;">
+              <div style="min-width:0;">
+                <div style="font-size:.82rem;font-weight:600;color:var(--text);" class="truncate">{{ row.name }}</div>
+                <div class="swatch" style="width:120px;margin-top:.3rem;">
+                  <span style="flex:1;background:{{ v.get('bg','#0a0e17') }};"></span>
+                  <span style="flex:1;background:{{ v.get('sidebar-bg','#0c111b') }};"></span>
+                  <span style="flex:1;background:{{ v.get('bg-1','#0f1520') }};"></span>
+                  <span style="flex:1;background:{{ v.get('accent','#3fb950') }};"></span>
+                </div>
+              </div>
+              <div class="btn-group">
+                {% if active_theme_id == tid %}
+                <span class="badge badge-green">Active</span>
+                {% else %}
+                <form method="post" action="{{ url_for('admin_theme_select') }}" style="margin:0;">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <input type="hidden" name="theme_id" value="{{ tid }}">
+                  <input type="hidden" name="next" value="/admin/theme">
+                  <button class="btn btn-primary btn-xs">Apply</button>
+                </form>
+                {% endif %}
+                <button type="button" class="btn btn-ghost btn-xs load-theme" data-id="{{ row.id }}">Edit</button>
+                <form method="post" action="{{ url_for('admin_theme_duplicate', theme_id=row.id) }}" style="margin:0;">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="btn btn-ghost btn-xs">Duplicate</button>
+                </form>
+                <a href="{{ url_for('admin_theme_export', theme_id=row.id) }}" class="btn btn-ghost btn-xs">Export</a>
+                <form method="post" action="{{ url_for('admin_theme_delete', theme_id=row.id) }}" style="margin:0;"
+                      onsubmit="return confirm('Delete theme {{ row.name }}?')">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="btn btn-danger btn-xs">Delete</button>
+                </form>
+              </div>
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+        {% else %}
+        <div class="empty" style="padding:1.5rem;">No custom themes yet. Use the editor to create one.</div>
+        {% endif %}
+      </div>
+
+      <div class="card">
+        <div class="card-title"><svg class="ico"><use href="#i-audit"/></svg>Import theme</div>
+        <form method="post" action="{{ url_for('admin_theme_import') }}" enctype="multipart/form-data">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="form-group">
+            <label class="form-label" for="import-file">Theme JSON file</label>
+            <input type="file" id="import-file" accept="application/json,.json" class="form-input" style="padding:.4rem;">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="import-payload">Or paste JSON</label>
+            <textarea class="form-textarea" id="import-payload" name="payload" placeholder='{"name":"Imported","base":"midnight","accent":"#22d3ee"}'></textarea>
+          </div>
+          <label class="form-check" style="margin-bottom:.7rem;"><input type="checkbox" name="apply" value="1"> Apply immediately after import</label>
+          <button type="submit" class="btn btn-primary btn-sm">Import theme</button>
+        </form>
+        <p class="form-hint">Imports are validated: unknown keys, invalid colours and malformed JSON are rejected without changing anything.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const CUSTOM_THEMES = {{ custom_payload|tojson }};
+const FIELDS = [
+  ['accent', '#3fb950'], ['secondary', '#4493f8'], ['bg', '#0a0e17'],
+  ['sidebar', '#0c111b'], ['card', '#0f1520'], ['text', '#dce8f5'], ['border', '#1f2d45']
+];
+const LIGHT = { bg: '#f5f6f8', sidebar: '#ffffff', card: '#ffffff', text: '#1a2332', border: '#d8dee7', accent: '#2563eb', secondary: '#2563eb' };
+const DARK = { bg: '#0a0e17', sidebar: '#0c111b', card: '#0f1520', text: '#dce8f5', border: '#1f2d45', accent: '#3fb950', secondary: '#4493f8' };
+
+function clampColor(v, fallback) {
+  v = (v || '').trim();
+  return /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(v) ? v : fallback;
+}
+function paintPreview() {
+  const v = {};
+  FIELDS.forEach(([key, def]) => { v[key] = clampColor(document.getElementById('theme-' + key).value, def); });
+  const radius = document.getElementById('theme-radius').value + 'px';
+  const p = document.getElementById('livePreview');
+  p.style.background = v.bg;
+  p.style.borderRadius = radius;
+  p.style.borderColor = v.border;
+  document.getElementById('lpSide').style.background = v.sidebar;
+  document.getElementById('lpSide').style.borderColor = v.border;
+  document.getElementById('lpText').style.background = v.text;
+  document.getElementById('lpMuted').style.background = v.border;
+  document.getElementById('lpCard').style.background = v.card;
+  document.getElementById('lpCard').style.borderColor = v.border;
+  document.getElementById('lpAccent').style.background = v.accent;
+  document.getElementById('lpSecondary').style.background = v.secondary;
+  document.querySelectorAll('#lpCard, #lpAccent, #lpSide').forEach(el => el.style.borderRadius = radius);
+  document.getElementById('radiusOut').textContent = radius;
+}
+
+FIELDS.forEach(([key]) => {
+  const text = document.getElementById('theme-' + key);
+  const pick = document.getElementById('theme-' + key + '-pick');
+  text.addEventListener('input', () => {
+    const c = clampColor(text.value, pick.value);
+    if (/^#[0-9a-fA-F]{6}$/.test(c)) pick.value = c;
+    paintPreview();
+  });
+  pick.addEventListener('input', () => { text.value = pick.value; paintPreview(); });
+});
+document.getElementById('theme-radius').addEventListener('input', paintPreview);
+document.getElementById('theme-base').addEventListener('change', (e) => {
+  // Offer a sensible starting palette without silently discarding typed values.
+  if (document.getElementById('editThemeId').value) return;
+  const preset = e.target.value === 'light-minimal' ? LIGHT : DARK;
+  FIELDS.forEach(([key]) => {
+    document.getElementById('theme-' + key).value = preset[key];
+    document.getElementById('theme-' + key + '-pick').value = preset[key];
+  });
+  paintPreview();
+});
+
+function loadTheme(id) {
+  const t = CUSTOM_THEMES.find(x => String(x.id) === String(id));
+  if (!t) return;
+  const cfg = t.config || {};
+  const v = cfg.vars || {};
+  document.getElementById('editThemeId').value = t.id;
+  document.getElementById('editorTitle').textContent = 'Edit: ' + t.name;
+  document.getElementById('theme-name').value = t.name;
+  const base = cfg.base || (cfg.dark === false ? 'light-minimal' : 'midnight');
+  document.getElementById('theme-base').value = base;
+  const map = {
+    accent: v.accent, secondary: v.blue, bg: v.bg, sidebar: v['sidebar-bg'],
+    card: v['bg-1'], text: v.text, border: v.border
+  };
+  FIELDS.forEach(([key, def]) => {
+    const val = clampColor(map[key], def);
+    document.getElementById('theme-' + key).value = val;
+    document.getElementById('theme-' + key + '-pick').value = val;
+  });
+  const r = parseInt(String(v.r || '6').replace('px', ''), 10);
+  document.getElementById('theme-radius').value = isNaN(r) ? 6 : Math.max(0, Math.min(16, r));
+  paintPreview();
+  document.getElementById('editorCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+document.querySelectorAll('.load-theme').forEach(btn => {
+  btn.addEventListener('click', () => loadTheme(btn.dataset.id));
+});
+
+document.getElementById('resetEditor').addEventListener('click', () => {
+  document.getElementById('themeForm').reset();
+  document.getElementById('editThemeId').value = '';
+  document.getElementById('editorTitle').textContent = 'Create custom theme';
+  document.getElementById('theme-base').value = 'midnight';
+  FIELDS.forEach(([key, def]) => {
+    document.getElementById('theme-' + key).value = def;
+    document.getElementById('theme-' + key + '-pick').value = def;
+  });
+  document.getElementById('theme-radius').value = 6;
+  paintPreview();
+});
+
+document.getElementById('import-file').addEventListener('change', (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => { document.getElementById('import-payload').value = String(reader.result || ''); };
+  reader.readAsText(file);
+});
+
+paintPreview();
+</script>
+{% endblock %}

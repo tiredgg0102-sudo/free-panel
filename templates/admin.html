@@ -1,434 +1,614 @@
 {% extends "base.html" %}
 {% block title %}Admin — DeupGaming{% endblock %}
-{% block head %}
-<style>
-.admin-layout { display:grid; grid-template-columns:210px 1fr; gap:1.25rem; }
-.admin-nav { display:flex; flex-direction:column; gap:.2rem; }
-.admin-nav a { display:flex;align-items:center;gap:.5rem;padding:.46rem .7rem;border-radius:var(--r);font-size:.78rem;color:var(--text-2);border:1px solid transparent;transition:all .18s;text-decoration:none; }
-.admin-nav a:hover { background:var(--bg-2); color:var(--text); border-color:var(--border); }
-.admin-nav a.active { background:var(--bg-2); border-color:var(--border-hi); color:var(--text); }
-.admin-section { display:none; animation:secIn .22s ease; }
-.admin-section.active { display:block; }
-@keyframes secIn { from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none} }
-.stat-row { display:grid;grid-template-columns:repeat(4,1fr);gap:.75rem;margin-bottom:1.25rem; }
-.mini-stat { background:var(--bg-1);border:1px solid var(--border);border-radius:var(--r-xl);padding:.85rem 1rem;transition:all .18s; }
-.mini-stat:hover { border-color:var(--border-hi);transform:translateY(-1px); }
-.mini-stat-val { font-family:var(--mono);font-size:1.45rem;font-weight:600;color:var(--text); }
-.mini-stat-lbl { font-size:.62rem;color:var(--text-3);font-family:var(--mono);text-transform:uppercase;letter-spacing:.08em;margin-top:.25rem; }
-.section-card { background:var(--bg-1);border:1px solid var(--border);border-radius:var(--r-xl);padding:1.25rem; }
-@media(max-width:900px){ .admin-layout{grid-template-columns:1fr;} .admin-nav{flex-direction:row;flex-wrap:wrap;} .stat-row{grid-template-columns:1fr 1fr;} }
-</style>
-{% endblock %}
+{% block page_title %}Admin console{% endblock %}
+{% block page_subtitle %}Operations, protection and configuration{% endblock %}
 {% block body %}
-<div class="page">
-<div class="admin-layout">
+<div class="page" data-admin-page data-landing="{{ ui_prefs.landing_section }}">
 
-<nav style="padding-top:.2rem;">
-  <div style="font-size:.58rem;font-weight:700;font-family:var(--mono);color:var(--text-3);text-transform:uppercase;letter-spacing:.12em;padding:.3rem .7rem;margin-bottom:.35rem;">Panel</div>
-  <div class="admin-nav">
-    <a href="#" onclick="showSec('overview')" id="nav-overview" class="active">&#9642; Overview</a>
-    <a href="#" onclick="showSec('vpses')"    id="nav-vpses">&#9632; VPSes</a>
-    <a href="#" onclick="showSec('users')"    id="nav-users">&#9675; Users</a>
-    <a href="#" onclick="showSec('bans')"     id="nav-bans">&#9679; IP Bans</a>
-    <a href="#" onclick="showSec('nat')"      id="nav-nat">&#9670; NAT / Ports</a>
-    <a href="#" onclick="showSec('grant')"    id="nav-grant">&#9650; Grant VPS</a>
-    <a href="#" onclick="showSec('config')"   id="nav-config">&#9881; Config</a>
-    <a href="#" onclick="showSec('broadcast')" id="nav-broadcast">&#9671; Broadcast</a>
-    <a href="{{ url_for('admin_discord') }}" style="color:var(--blue);margin-top:.4rem;">&#9881; Discord Admin &#8599;</a>
-    <a href="{{ url_for('admin_youtube') }}" style="color:var(--blue);margin-top:.4rem;">&#9881; YouTube Admin &#8599;</a>
-    <a href="{{ url_for('admin_nodes') }}" style="color:var(--blue);margin-top:.4rem;">&#9671; Nodes &#8599;</a>
-  </div>
-  <div style="margin-top:1.1rem;padding:.7rem;background:var(--bg-2);border:1px solid var(--border);border-radius:var(--r-lg);">
-    <div style="font-size:.58rem;color:var(--text-3);font-family:var(--mono);text-transform:uppercase;letter-spacing:.08em;margin-bottom:.35rem;">Node</div>
-    <div style="font-family:var(--mono);font-size:.75rem;color:var(--accent);word-break:break-all;">{{ node_code }}</div>
-    <div style="font-size:.62rem;color:var(--text-3);margin-top:.2rem;">{{ node_url or 'detecting...' }}</div>
-    <div style="font-size:.62rem;color:var(--text-2);margin-top:.3rem;font-family:var(--mono);">IP: {{ public_ip }}</div>
-  </div>
-</nav>
-
-<main>
-
-<!-- Overview -->
-<div class="admin-section active" id="sec-overview">
-  <div class="flex-b" style="margin-bottom:1.1rem;">
-    <span style="font-size:1.05rem;font-weight:600;color:var(--text);">Overview</span>
-  </div>
-  <div class="stat-row">
-    <div class="mini-stat"><div class="mini-stat-val">{{ vpses|length }}</div><div class="mini-stat-lbl">VPSes</div></div>
-    <div class="mini-stat"><div class="mini-stat-val" style="color:var(--accent);">{{ vpses|selectattr('status','equalto','running')|list|length }}</div><div class="mini-stat-lbl">Running</div></div>
-    <div class="mini-stat"><div class="mini-stat-val" style="color:var(--blue);">{{ users|length }}</div><div class="mini-stat-lbl">Users</div></div>
-    <div class="mini-stat"><div class="mini-stat-val" style="color:var(--warn);">{{ queue_length }}</div><div class="mini-stat-lbl">In queue</div></div>
-  </div>
-  <div style="display:grid;grid-template-columns:1fr 1fr;gap:.85rem;">
-    <div class="section-card">
-      <div style="font-size:.6rem;font-weight:600;font-family:var(--mono);color:var(--text-3);text-transform:uppercase;letter-spacing:.1em;margin-bottom:.85rem;">Host</div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:.65rem;">
-        <div><div style="font-family:var(--mono);font-size:1.1rem;font-weight:600;color:var(--text);">{{ host.cpu_cores }}</div><div style="font-size:.64rem;color:var(--text-3);">CPU cores</div></div>
-        <div><div style="font-family:var(--mono);font-size:1.1rem;font-weight:600;color:var(--text);">{{ (host.ram_mb/1024)|int }}GB</div><div style="font-size:.64rem;color:var(--text-3);">RAM</div></div>
-        <div><div style="font-family:var(--mono);font-size:1.1rem;font-weight:600;color:var(--text);">{{ host.disk_allocated_gb }}GB</div><div style="font-size:.64rem;color:var(--text-3);">Allocated</div></div>
-        <div><div style="font-family:var(--mono);font-size:1.1rem;font-weight:600;color:var(--text);">{{ max_vps }}</div><div style="font-size:.64rem;color:var(--text-3);">Max VPS</div></div>
+  <!-- ═══════════════ Overview ═══════════════ -->
+  <section class="admin-section active" id="sec-overview" aria-labelledby="h-overview">
+    <div class="page-hdr">
+      <div>
+        <div class="eyebrow">Control room</div>
+        <h1 id="h-overview">Operations overview</h1>
+        <p>Live capacity, workload and security posture for this node. Every figure is read from the panel database or host.</p>
+      </div>
+      <div class="btn-group">
+        <a href="{{ url_for('admin_theme') }}" class="btn btn-ghost btn-sm"><svg class="ico"><use href="#i-palette"/></svg>Theme Studio</a>
+        <a href="{{ url_for('admin_security') }}" class="btn btn-primary btn-sm"><svg class="ico"><use href="#i-shield"/></svg>Security Center</a>
       </div>
     </div>
-    <div class="section-card">
-      <div style="font-size:.6rem;font-weight:600;font-family:var(--mono);color:var(--text-3);text-transform:uppercase;letter-spacing:.1em;margin-bottom:.85rem;">Shared IP config</div>
-      <div style="font-family:var(--mono);font-size:.82rem;color:var(--accent);margin-bottom:.4rem;">{{ public_ip }}</div>
-      <div style="font-size:.72rem;color:var(--text-2);">SSH ports: <span style="font-family:var(--mono);">10000–10999</span></div>
-      <div style="font-size:.72rem;color:var(--text-2);">Extra ports: <span style="font-family:var(--mono);">11000–19999</span></div>
-      <div style="font-size:.72rem;color:var(--text-2);">Per VPS: <span style="font-family:var(--mono);">1 SSH + 5 extra</span></div>
-    </div>
-  </div>
-</div>
 
-<!-- VPSes -->
-<div class="admin-section" id="sec-vpses">
-  <div class="flex-b" style="margin-bottom:.75rem;"><span style="font-size:1.05rem;font-weight:600;color:var(--text);">All VPSes</span><span style="font-size:.72rem;color:var(--text-3);">{{ vpses|length }} total</span></div>
-  <div style="display:flex;gap:.5rem;margin-bottom:.75rem;flex-wrap:wrap;align-items:center;">
-    <input id="vps-search" class="form-input" placeholder="Search username / container..." style="max-width:260px;" oninput="filterVps()">
-    <select name="action" class="form-input" style="width:auto;">
-      <option value="suspend">Suspend selected</option>
-      <option value="unsuspend">Unsuspend selected</option>
-      <option value="delete">Delete selected</option>
-    </select>
-    <button type="submit" class="btn btn-warn btn-sm" onclick="return confirm('Apply to selected VPSes?')">Apply</button>
-  </div>
-  <form method="post" action="{{ url_for('admin_vps_bulk') }}" id="vps-bulk-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-  <div style="background:var(--bg-1);border:1px solid var(--border);border-radius:var(--r-xl);overflow:hidden;">
-    <div style="overflow-x:auto;">
-      <table id="vps-table">
-        <thead><tr><th><input type="checkbox" onclick="toggleAllVps(this)"></th><th>User</th><th>Container</th><th>SSH port</th><th>Status</th><th>KVM</th><th>Actions</th></tr></thead>
+    <div id="overviewWidgets" class="widget-stack" data-layout="{{ ui_prefs.dashboard_layout|default('', true) }}">
+    <div class="stat-grid" data-widget="stats">
+      <div class="stat">
+        <div class="stat-label"><svg class="ico"><use href="#i-server"/></svg>VPS instances</div>
+        <div class="stat-value">{{ vpses|length }}</div>
+        <div class="stat-sub">{{ vpses|selectattr('status','equalto','running')|list|length }} running · {{ failed_vps }} failed</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label"><svg class="ico"><use href="#i-users"/></svg>Registered users</div>
+        <div class="stat-value">{{ users|length }}</div>
+        <div class="stat-sub">{{ users|selectattr('is_admin')|list|length }} admins · {{ suspended_users }} suspended</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label"><svg class="ico"><use href="#i-network"/></svg>Provisioning queue</div>
+        <div class="stat-value" style="color:{{ 'var(--warn)' if queue_length else 'var(--text)' }};">{{ queue_length }}</div>
+        <div class="stat-sub">Jobs waiting for a builder</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label"><svg class="ico"><use href="#i-ban"/></svg>Banned IPs</div>
+        <div class="stat-value">{{ banned_ips|length }}</div>
+        <div class="stat-sub">Blocked at registration and login</div>
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-top:1rem;" data-widget="capacity">
+      <div class="card">
+        <div class="card-title"><svg class="ico"><use href="#i-sliders"/></svg>Host capacity</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:.9rem;">
+          <div>
+            <div class="stat-value" style="font-size:1.25rem;">{{ host.cpu_cores }}</div>
+            <div class="stat-sub">CPU cores</div>
+          </div>
+          <div>
+            <div class="stat-value" style="font-size:1.25rem;">{{ (host.ram_mb/1024)|round(1) }} GB</div>
+            <div class="stat-sub">System RAM</div>
+          </div>
+          <div>
+            <div class="stat-value" style="font-size:1.25rem;">{{ host.disk_allocated_gb }} GB</div>
+            <div class="stat-sub">Disk allocated</div>
+          </div>
+          <div>
+            <div class="stat-value" style="font-size:1.25rem;">{{ max_vps }}</div>
+            <div class="stat-sub">VPS slots</div>
+          </div>
+        </div>
+        <hr class="divider">
+        {% set slot_pct = ((vpses|length / max_vps * 100) if max_vps else 0) %}
+        <div class="flex-b" style="font-size:.7rem;color:var(--text-3);margin-bottom:.35rem;">
+          <span>Slot utilisation</span><span class="mono">{{ vpses|length }} / {{ max_vps }}</span>
+        </div>
+        <div class="progress"><div class="progress-bar {{ 'danger' if slot_pct > 90 else 'warn' if slot_pct > 70 }}" style="width:{{ [slot_pct,100]|min }}%"></div></div>
+        {% if host.real_disk_gb %}
+        {% set disk_pct = (host.disk_allocated_gb / host.disk_budget_gb * 100) if host.disk_budget_gb else 0 %}
+        <div class="flex-b" style="font-size:.7rem;color:var(--text-3);margin:.8rem 0 .35rem;">
+          <span>Disk budget</span><span class="mono">{{ host.disk_allocated_gb }} / {{ host.disk_budget_gb }} GB</span>
+        </div>
+        <div class="progress"><div class="progress-bar {{ 'danger' if disk_pct > 90 else 'warn' if disk_pct > 75 }}" style="width:{{ [disk_pct,100]|min }}%"></div></div>
+        {% endif %}
+      </div>
+
+      <div class="card">
+        <div class="card-title"><svg class="ico"><use href="#i-network"/></svg>Shared IP &amp; ports</div>
+        <div class="mono" style="font-size:.95rem;color:var(--accent);margin-bottom:.5rem;">{{ public_ip }}</div>
+        <div style="display:flex;flex-direction:column;gap:.42rem;font-size:.76rem;color:var(--text-2);">
+          <div class="flex-b"><span>SSH ports</span><code>10000–10999</code></div>
+          <div class="flex-b"><span>Extra ports</span><code>11000–19999</code></div>
+          <div class="flex-b"><span>Per VPS</span><code>1 SSH + 5 extra</code></div>
+          <div class="flex-b"><span>Containers</span><span class="badge badge-green">{{ host.backend or 'docker' }}</span></div>
+          <div class="flex-b"><span>KVM / QEMU</span><span class="badge {{ 'badge-green' if host_kvm else 'badge-red' }}">{{ 'available' if host_kvm else 'blocked by policy' }}</span></div>
+        </div>
+        <hr class="divider">
+        <div class="mono" style="font-size:.68rem;color:var(--text-3);word-break:break-all;">Node {{ node_code or 'unpaired' }}<br>{{ node_url or 'detecting…' }}</div>
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-top:.9rem;" data-widget="security">
+      <div class="card">
+        <div class="card-title"><svg class="ico"><use href="#i-shield"/></svg>Security posture</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:.7rem;">
+          <div><div class="stat-value" style="font-size:1.2rem;">{{ banned_ips|length }}</div><div class="stat-sub">Banned IPs</div></div>
+          <div><div class="stat-value" style="font-size:1.2rem;">{{ suspended_users }}</div><div class="stat-sub">Suspended users</div></div>
+          <div><div class="stat-value" style="font-size:1.2rem;">{{ failed_vps }}</div><div class="stat-sub">Failed VPS</div></div>
+          <div><div class="stat-value" style="font-size:1.2rem;">{{ users|selectattr('is_vpn_signup')|list|length }}</div><div class="stat-sub">VPN signups</div></div>
+        </div>
+        <div class="btn-group" style="margin-top:.9rem;">
+          <a href="{{ url_for('admin_security') }}" class="btn btn-ghost btn-sm">Open Security Center</a>
+          <a href="{{ url_for('admin_sshx') }}" class="btn btn-ghost btn-sm">Session controls</a>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title"><svg class="ico"><use href="#i-audit"/></svg>Recent admin activity</div>
+        {% if recent_audit %}
+        <div style="display:flex;flex-direction:column;gap:.45rem;">
+          {% for a in recent_audit %}
+          <div class="flex-b" style="font-size:.72rem;gap:.5rem;">
+            <span class="truncate" style="color:var(--text-2);"><code>{{ a.action }}</code>{% if a.target %} <span style="color:var(--text-3);">· {{ a.target }}</span>{% endif %}</span>
+            <span class="mono nowrap" style="font-size:.63rem;color:var(--text-3);">{{ a.username or 'system' }} · {{ a.created_at|strftime }}</span>
+          </div>
+          {% endfor %}
+        </div>
+        <a href="{{ url_for('admin_audit') }}" class="btn btn-ghost btn-sm" style="margin-top:.8rem;">View full audit log</a>
+        {% else %}
+        <div class="empty" style="padding:1.2rem;">No admin actions recorded yet.</div>
+        {% endif %}
+      </div>
+    </div>
+    </div><!-- /overviewWidgets -->
+  </section>
+
+  <!-- ═══════════════ VPS instances ═══════════════ -->
+  <section class="admin-section" id="sec-vpses" aria-labelledby="h-vpses">
+    <div class="page-hdr">
+      <div><div class="eyebrow">Fleet</div><h1 id="h-vpses">VPS instances</h1><p>Every container on this node, with lifecycle controls and resource overrides.</p></div>
+      <span class="badge badge-grey">{{ vpses|length }} total</span>
+    </div>
+
+    <form id="vps-bulk-form" method="post" action="{{ url_for('admin_vps_bulk') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    </form>
+
+    <div class="toolbar">
+      <input id="vps-search" class="form-input" placeholder="Search user, container, status…" style="max-width:280px;" oninput="filterTable('vps-table', this.value)" aria-label="Search VPS">
+      <div class="spacer"></div>
+      <select name="action" form="vps-bulk-form" class="form-input" style="width:auto;" aria-label="Bulk action">
+        <option value="suspend">Suspend selected</option>
+        <option value="unsuspend">Unsuspend selected</option>
+        <option value="delete">Delete selected</option>
+      </select>
+      <button type="submit" form="vps-bulk-form" class="btn btn-warn btn-sm" onclick="return confirm('Apply this action to every selected VPS?')">Apply to selected</button>
+    </div>
+
+    <div class="table-wrap">
+      <table id="vps-table" data-sortable data-filter-table>
+        <thead><tr>
+          <th style="width:34px;"><input type="checkbox" onclick="toggleAll('vps-cb', this.checked)" aria-label="Select all VPS"></th>
+          <th class="sortable">User <span class="sort-ind">↕</span></th>
+          <th class="sortable">Container <span class="sort-ind">↕</span></th>
+          <th class="sortable">Status <span class="sort-ind">↕</span></th>
+          <th class="sortable" data-sort="num">SSH port <span class="sort-ind">↕</span></th>
+          <th>Runtime</th>
+          <th>Actions</th>
+        </tr></thead>
         <tbody>
           {% for v in vpses %}
-          {% set nat = nat_rules | selectattr('vps_id','equalto',v.id) | first | default(none) %}
+          {% set nr = nat_rules | selectattr('vps_id','equalto',v.id) | first | default(none) %}
           <tr>
-            <td><input type="checkbox" name="vps_ids" value="{{ v.id }}" class="vps-cb"></td>
+            <td><input type="checkbox" name="vps_ids" value="{{ v.id }}" form="vps-bulk-form" class="vps-cb" aria-label="Select {{ v.container_id }}"></td>
             <td class="mono" style="color:var(--text);">{{ v.username }}</td>
-            <td class="mono" style="font-size:.7rem;">{{ v.container_id[:20] }}</td>
-            <td class="mono" style="color:var(--accent);">{{ nat.ssh_port if nat else '—' }}</td>
-            <td><span class="badge {{ 'badge-green' if v.status=='running' else 'badge-red' if v.status in ('failed','suspended') else 'badge-yellow' if v.status in ('creating','queued') else 'badge-grey' }}">{{ v.status }}</span></td>
-            <td><span class="badge badge-green">Docker</span> <span class="badge badge-red" style="margin-left:.2rem;">No QEMU</span></td>
+            <td class="mono" style="font-size:.72rem;">{{ v.container_id[:22] }}</td>
+            <td><span class="badge {{ v.status|status_class }}">{{ v.status }}</span></td>
+            <td class="mono" style="color:var(--accent);" data-sort-value="{{ nr.ssh_port if nr else 0 }}">{{ nr.ssh_port if nr else '—' }}</td>
+            <td><span class="badge badge-green">Docker</span> <span class="badge badge-red">No QEMU</span></td>
             <td>
-              <div style="display:flex;gap:.3rem;flex-wrap:wrap;">
+              <div class="btn-group">
                 {% if v.status == 'running' %}
                 <form method="post" action="{{ url_for('admin_vps_action', vps_id=v.id, action='suspend') }}" style="margin:0;">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                  <button class="btn btn-warn btn-sm">Suspend</button>
+                  <button class="btn btn-warn btn-xs">Suspend</button>
                 </form>
                 {% elif v.status == 'suspended' %}
                 <form method="post" action="{{ url_for('admin_vps_action', vps_id=v.id, action='unsuspend') }}" style="margin:0;">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                  <button class="btn btn-primary btn-sm">Unsuspend</button>
+                  <button class="btn btn-primary btn-xs">Unsuspend</button>
                 </form>
                 {% endif %}
-                <button type="button" class="btn btn-ghost btn-sm" onclick="openResModal({{ v.id }})">Resources</button>
-                <a href="{{ url_for('dashboard', vps_id=v.id) }}" class="btn btn-primary btn-sm">Manage</a>
+                <button type="button" class="btn btn-ghost btn-xs" onclick="openResModal({{ v.id }}, '{{ v.container_id }}')">Resources</button>
+                <a href="{{ url_for('dashboard', vps_id=v.id) }}" class="btn btn-blue btn-xs">Manage</a>
                 <form method="post" action="{{ url_for('admin_vps_action', vps_id=v.id, action='delete') }}"
-                      onsubmit="return confirm('Delete {{ v.container_id }}?')" style="margin:0;">
+                      onsubmit="return confirm('Delete {{ v.container_id }}? This cannot be undone.')" style="margin:0;">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                  <button class="btn btn-danger btn-sm">Delete</button>
+                  <button class="btn btn-danger btn-xs">Delete</button>
                 </form>
               </div>
             </td>
           </tr>
+          {% else %}
+          <tr class="table-empty-row"><td colspan="7" class="table-empty">No VPS instances yet. Users can create one from their dashboard, or you can grant one below.</td></tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
-  </div>
-  </form>
-</div>
+    <div class="table-meta"><span>{{ vpses|length }} instance(s)</span><span>Bulk actions apply to checked rows</span></div>
+  </section>
 
-<!-- Users -->
-<div class="admin-section" id="sec-users">
-  <div class="flex-b" style="margin-bottom:.75rem;"><span style="font-size:1.05rem;font-weight:600;color:var(--text);">Users</span><span style="font-size:.72rem;color:var(--text-3);">{{ users|length }} registered</span></div>
-  <div style="display:flex;gap:.5rem;margin-bottom:.75rem;flex-wrap:wrap;align-items:center;">
-    <input id="user-search" class="form-input" placeholder="Search username / IP..." style="max-width:260px;" oninput="filterUsers()">
-    <select name="action" form="user-bulk-form" class="form-input" style="width:auto;">
-      <option value="suspend">Suspend selected</option>
-      <option value="unsuspend">Unsuspend selected</option>
-      <option value="delete">Delete selected</option>
-    </select>
-    <button type="submit" form="user-bulk-form" class="btn btn-warn btn-sm" onclick="return confirm('Apply to selected users?')">Apply</button>
-  </div>
-  <form method="post" action="{{ url_for('admin_users_bulk') }}" id="user-bulk-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-  <div style="background:var(--bg-1);border:1px solid var(--border);border-radius:var(--r-xl);overflow:hidden;">
-    <table id="user-table">
-      <thead><tr><th><input type="checkbox" onclick="toggleAllUsers(this)"></th><th>ID</th><th>Username</th><th>Signup IP</th><th>Role</th><th>Status</th><th>VPN</th><th>Joined</th><th>Actions</th></tr></thead>
-      <tbody>
-        {% for u in users %}
-        <tr>
-          <td>{% if not u.is_admin %}<input type="checkbox" name="user_ids" value="{{ u.id }}" class="user-cb">{% endif %}</td>
-          <td class="mono" style="color:var(--text-3);">{{ u.id }}</td>
-          <td class="mono" style="color:var(--text);">{{ u.username }}</td>
-          <td class="mono" style="font-size:.72rem;">{{ u.signup_ip }}</td>
-          <td>{% if u.id == initial_admin_id %}<span class="badge badge-purple">owner</span>{% elif u.is_admin %}<span class="badge badge-purple">admin</span>{% else %}<span class="badge badge-grey">user</span>{% endif %}</td>
-          <td>{% if u.is_suspended %}<span class="badge badge-red">suspended</span>{% else %}<span class="badge badge-green">active</span>{% endif %}</td>
-          <td>{% if u.is_vpn_signup %}<span class="badge badge-yellow" title="{{ u.vpn_provider }}">VPN</span>{% else %}—{% endif %}</td>
-          <td class="mono" style="font-size:.68rem;color:var(--text-3);">{{ u.created_at | strftime }}</td>
-          <td>
-            <div style="display:flex;gap:.3rem;flex-wrap:wrap;">
-              {% if is_initial_admin and not u.is_admin %}
-              <form method="post" action="{{ url_for('admin_user_promote', user_id=u.id) }}">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <button class="btn btn-primary btn-sm" onclick="return confirm('Grant admin access to {{ u.username }}?')">Make admin</button>
-              </form>
-              {% endif %}
-              {% if is_initial_admin and u.is_admin and u.id != initial_admin_id %}
-              <form method="post" action="{{ url_for('admin_user_demote', user_id=u.id) }}">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <button class="btn btn-warn btn-sm" onclick="return confirm('Remove admin access from {{ u.username }}?')">Remove admin</button>
-              </form>
-              {% endif %}
-              {% if not u.is_admin %}
-              {% if u.is_suspended %}
-              <form method="post" action="{{ url_for('admin_user_unsuspend', user_id=u.id) }}">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <button class="btn btn-primary btn-sm">Unsuspend</button>
-              </form>
-              {% else %}
-              <form method="post" action="{{ url_for('admin_user_suspend', user_id=u.id) }}">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <input type="hidden" name="reason" value="Suspended by admin">
-                <button class="btn btn-warn btn-sm">Suspend</button>
-              </form>
-              {% endif %}
-              <form method="post" action="{{ url_for('admin_user_reset_password', user_id=u.id) }}">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <button class="btn btn-ghost btn-sm">Reset PW</button>
-              </form>
-              <form method="post" action="{{ url_for('admin_user_delete', user_id=u.id) }}"
-                    onsubmit="return confirm('Delete user {{ u.username }}?')">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <button class="btn btn-danger btn-sm">Delete</button>
-              </form>
-              {% endif %}
-            </div>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</div>
+  <!-- ═══════════════ Users ═══════════════ -->
+  <section class="admin-section" id="sec-users" aria-labelledby="h-users">
+    <div class="page-hdr">
+      <div><div class="eyebrow">Accounts</div><h1 id="h-users">Users</h1><p>Registration, roles, suspension and account recovery. Owner-only role changes are enforced server-side.</p></div>
+      <span class="badge badge-grey">{{ users|length }} registered</span>
+    </div>
 
-<!-- IP Bans -->
-<div class="admin-section" id="sec-bans">
-  <div class="flex-b" style="margin-bottom:1rem;"><span style="font-size:1.05rem;font-weight:600;color:var(--text);">IP Bans</span><span style="font-size:.72rem;color:var(--text-3);">{{ banned_ips|length }} banned</span></div>
-  <div class="section-card" style="max-width:520px;margin-bottom:1rem;">
-    <form method="post" action="{{ url_for('admin_ip_ban') }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <div class="form-group">
-        <label class="form-label">IP address</label>
-        <input name="ip" class="form-input" placeholder="1.2.3.4">
-      </div>
-      <div class="form-group">
-        <label class="form-label">Reason (optional)</label>
-        <input name="reason" class="form-input" placeholder="Abuse / multi-account">
-      </div>
-      <button type="submit" class="btn btn-danger">Ban IP</button>
-    </form>
-  </div>
-  <div style="background:var(--bg-1);border:1px solid var(--border);border-radius:var(--r-xl);overflow:hidden;">
-    <table>
-      <thead><tr><th>ID</th><th>IP</th><th>Reason</th><th>Banned at</th><th>Action</th></tr></thead>
-      <tbody>
-        {% for b in banned_ips %}
-        <tr>
-          <td class="mono" style="color:var(--text-3);">{{ b.id }}</td>
-          <td class="mono" style="color:var(--accent);">{{ b.ip }}</td>
-          <td style="font-size:.75rem;">{{ b.reason or '—' }}</td>
-          <td class="mono" style="font-size:.68rem;color:var(--text-3);">{{ b.created_at | strftime }}</td>
-          <td>
-            <form method="post" action="{{ url_for('admin_ip_unban', ban_id=b.id) }}">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-              <button class="btn btn-ghost btn-sm">Unban</button>
-            </form>
-          </td>
-        </tr>
-        {% else %}
-        <tr><td colspan="5" style="text-align:center;color:var(--text-3);padding:1.5rem;">No banned IPs.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  </form>
-</div>
-
-<!-- NAT / Ports -->
-<div class="admin-section" id="sec-nat">
-  <div class="flex-b" style="margin-bottom:1rem;"><span style="font-size:1.05rem;font-weight:600;color:var(--text);">NAT Rules</span><span style="font-size:.72rem;color:var(--text-3);">{{ nat_rules|length }} active</span></div>
-  <div style="background:var(--bg-1);border:1px solid var(--border);border-radius:var(--r-xl);overflow:hidden;">
-    <table>
-      <thead><tr><th>VPS ID</th><th>Container</th><th>Container IP</th><th>SSH port</th><th>Extra ports</th></tr></thead>
-      <tbody>
-        {% for r in nat_rules %}
-        <tr>
-          <td class="mono" style="color:var(--text-3);">{{ r.vps_id }}</td>
-          <td class="mono" style="font-size:.72rem;">{{ r.container_id[:20] }}</td>
-          <td class="mono" style="color:var(--blue);">{{ r.container_ip }}</td>
-          <td class="mono" style="color:var(--accent);font-weight:600;">{{ r.ssh_port }}</td>
-          <td class="mono" style="font-size:.72rem;color:var(--text-2);">{{ r.extra_ports }}</td>
-        </tr>
-        {% else %}
-        <tr><td colspan="5" style="text-align:center;color:var(--text-3);padding:1.5rem;">No NAT rules yet.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  <div style="margin-top:.75rem;padding:.75rem;background:var(--bg-2);border:1px solid var(--border);border-radius:var(--r-lg);font-size:.74rem;color:var(--text-2);">
-    Rules are applied automatically when VPSes are created and restored on panel restart.
-    To manually reapply all rules: <code>python3 -c "import sqlite3,nat; db=sqlite3.connect('panel.db'); db.row_factory=sqlite3.Row; nat.reapply_all_rules(db)"</code>
-  </div>
-</div>
-
-<!-- Grant VPS -->
-<div class="admin-section" id="sec-grant">
-  <div style="margin-bottom:1rem;"><span style="font-size:1.05rem;font-weight:600;color:var(--text);">Grant VPS</span></div>
-  <div class="section-card" style="max-width:520px;">
-    <form method="post" action="{{ url_for('admin_grant_vps') }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <div class="form-group">
-        <label class="form-label">Username</label>
-        <input name="username" class="form-input" placeholder="target username">
-      </div>
-      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:.85rem;">
-        <div class="form-group" style="margin:0;">
-          <label class="form-label">CPU cores</label>
-          <input name="cpu_cores" type="number" class="form-input" min="1" max="32" value="{{ config.get('vps_cpu_cores',4) }}">
-        </div>
-        <div class="form-group" style="margin:0;">
-          <label class="form-label">RAM (GB)</label>
-          <input name="ram_gb" type="number" class="form-input" min="1" max="160" value="{{ config.get('vps_ram_gb',4) }}">
-        </div>
-        <div class="form-group" style="margin:0;">
-          <label class="form-label">Disk (GB)</label>
-          <input name="disk_gb" type="number" class="form-input" min="5" max="2000" value="{{ config.get('vps_disk_gb',80) }}">
-        </div>
-      </div>
-      <div class="form-group" style="margin-top:.75rem;">
-        <div style="font-size:.8rem;color:var(--text-2);display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;">
-          <span class="badge badge-green">Docker VPS</span>
-          <span class="badge badge-red">QEMU/KVM blocked</span>
-          <span style="color:var(--text-3);">All VPSes are Docker-ready. VM emulation is disabled by policy.</span>
-        </div>
-      </div>
-      <button type="submit" class="btn btn-primary" style="margin-top:.5rem;">Provision VPS</button>
-    </form>
-  </div>
-</div>
-
-<!-- Config -->
-<div class="admin-section" id="sec-config">
-  <div style="margin-bottom:1rem;"><span style="font-size:1.05rem;font-weight:600;color:var(--text);">Free tier limits</span></div>
-  <div class="section-card" style="max-width:400px;">
-    <form method="post" action="{{ url_for('admin_update_config') }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <div class="form-group">
-        <label class="form-label">CPU cores per VPS</label>
-        <input name="vps_cpu_cores" type="number" class="form-input" min="1" max="32" value="{{ config.get('vps_cpu_cores',4) }}">
-      </div>
-      <div class="form-group">
-        <label class="form-label">RAM per VPS (GB)</label>
-        <input name="vps_ram_gb" type="number" class="form-input" min="1" max="256" value="{{ config.get('vps_ram_gb',4) }}">
-      </div>
-      <div class="form-group">
-        <label class="form-label">Disk per VPS (GB)</label>
-        <input name="vps_disk_gb" type="number" class="form-input" min="5" max="2000" value="{{ config.get('vps_disk_gb',80) }}">
-      </div>
-      <div class="form-group">
-        <label class="form-label">Max VPS slots per node</label>
-        <input name="vps_max_per_node" type="number" class="form-input" min="1" max="10000" value="{{ config.get('vps_max_per_node',150) }}">
-      </div>
-      <button type="submit" class="btn btn-primary">Save limits</button>
-    </form>
-  </div>
-</div>
-
-<!-- Broadcast -->
-<div class="admin-section" id="sec-broadcast">
-  <div style="margin-bottom:1rem;"><span style="font-size:1.05rem;font-weight:600;color:var(--text);">Broadcast</span></div>
-  <div class="section-card" style="max-width:500px;">
-    {% if broadcast and broadcast.active %}
-    <div class="alert alert-warn" style="margin-bottom:1rem;">Active: "{{ broadcast.message }}"</div>
-    <form method="post" action="{{ url_for('admin_broadcast_clear') }}" style="margin-bottom:1.25rem;">
+    <form id="user-bulk-form" method="post" action="{{ url_for('admin_users_bulk') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <button class="btn btn-ghost btn-sm">Clear</button>
     </form>
-    <hr class="divider">
-    {% endif %}
-    <form method="post" action="{{ url_for('admin_broadcast_set') }}">
+    <div class="toolbar">
+      <input id="user-search" class="form-input" placeholder="Search username, IP, role…" style="max-width:280px;" oninput="filterTable('user-table', this.value)" aria-label="Search users">
+      <div class="spacer"></div>
+      <select name="action" form="user-bulk-form" class="form-input" style="width:auto;" aria-label="Bulk action">
+        <option value="suspend">Suspend selected</option>
+        <option value="unsuspend">Unsuspend selected</option>
+        <option value="delete">Delete selected</option>
+      </select>
+      <button type="submit" form="user-bulk-form" class="btn btn-warn btn-sm" onclick="return confirm('Apply this action to every selected user?')">Apply to selected</button>
+    </div>
+
+    <div class="table-wrap">
+      <table id="user-table" data-sortable data-filter-table>
+        <thead><tr>
+          <th style="width:34px;"><input type="checkbox" onclick="toggleAll('user-cb', this.checked)" aria-label="Select all users"></th>
+          <th class="sortable" data-sort="num">ID <span class="sort-ind">↕</span></th>
+          <th class="sortable">Username <span class="sort-ind">↕</span></th>
+          <th class="sortable">Signup IP <span class="sort-ind">↕</span></th>
+          <th class="sortable">Role <span class="sort-ind">↕</span></th>
+          <th class="sortable">Status <span class="sort-ind">↕</span></th>
+          <th>VPN</th>
+          <th class="sortable" data-sort="num">Joined <span class="sort-ind">↕</span></th>
+          <th>Actions</th>
+        </tr></thead>
+        <tbody>
+          {% for u in users %}
+          <tr>
+            <td>{% if not u.is_admin %}<input type="checkbox" name="user_ids" value="{{ u.id }}" form="user-bulk-form" class="user-cb" aria-label="Select {{ u.username }}">{% endif %}</td>
+            <td class="mono" style="color:var(--text-3);" data-sort-value="{{ u.id }}">{{ u.id }}</td>
+            <td class="mono" style="color:var(--text);">{{ u.username }}</td>
+            <td class="mono" style="font-size:.72rem;">{{ u.signup_ip }}</td>
+            <td>{% if u.id == initial_admin_id %}<span class="badge badge-purple">owner</span>{% elif u.is_admin %}<span class="badge badge-purple">admin</span>{% else %}<span class="badge badge-grey">user</span>{% endif %}</td>
+            <td>{% if u.is_suspended %}<span class="badge badge-red" title="{{ u.suspended_reason or '' }}">suspended</span>{% else %}<span class="badge badge-green">active</span>{% endif %}</td>
+            <td>{% if u.is_vpn_signup %}<span class="badge badge-yellow" title="{{ u.vpn_provider or '' }}">VPN</span>{% else %}<span style="color:var(--text-3);">—</span>{% endif %}</td>
+            <td class="mono" style="font-size:.68rem;color:var(--text-3);" data-sort-value="{{ u.created_at }}">{{ u.created_at | strftime }}</td>
+            <td>
+              <div class="btn-group">
+                {% if is_initial_admin and not u.is_admin %}
+                <form method="post" action="{{ url_for('admin_user_promote', user_id=u.id) }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="btn btn-primary btn-xs" onclick="return confirm('Grant admin access to {{ u.username }}?')">Make admin</button>
+                </form>
+                {% endif %}
+                {% if is_initial_admin and u.is_admin and u.id != initial_admin_id %}
+                <form method="post" action="{{ url_for('admin_user_demote', user_id=u.id) }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="btn btn-warn btn-xs" onclick="return confirm('Remove admin access from {{ u.username }}?')">Remove admin</button>
+                </form>
+                {% endif %}
+                {% if not u.is_admin %}
+                {% if u.is_suspended %}
+                <form method="post" action="{{ url_for('admin_user_unsuspend', user_id=u.id) }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="btn btn-primary btn-xs">Unsuspend</button>
+                </form>
+                {% else %}
+                <form method="post" action="{{ url_for('admin_user_suspend', user_id=u.id) }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <input type="hidden" name="reason" value="Suspended by admin">
+                  <button class="btn btn-warn btn-xs">Suspend</button>
+                </form>
+                {% endif %}
+                <form method="post" action="{{ url_for('admin_user_reset_password', user_id=u.id) }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="btn btn-ghost btn-xs">Reset password</button>
+                </form>
+                <form method="post" action="{{ url_for('admin_user_delete', user_id=u.id) }}"
+                      onsubmit="return confirm('Delete user {{ u.username }} and their VPSes?')">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="btn btn-danger btn-xs">Delete</button>
+                </form>
+                {% endif %}
+              </div>
+            </td>
+          </tr>
+          {% else %}
+          <tr class="table-empty-row"><td colspan="9" class="table-empty">No users registered yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="table-meta"><span>{{ users|length }} account(s)</span><span>Admin accounts cannot be bulk-suspended</span></div>
+  </section>
+
+  <!-- ═══════════════ IP bans ═══════════════ -->
+  <section class="admin-section" id="sec-bans" aria-labelledby="h-bans">
+    <div class="page-hdr">
+      <div><div class="eyebrow">Protection</div><h1 id="h-bans">IP bans</h1><p>Block abusive networks from registering or signing in.</p></div>
+      <span class="badge badge-grey">{{ banned_ips|length }} banned</span>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-title">Add a ban</div>
+        <form method="post" action="{{ url_for('admin_ip_ban') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="form-group">
+            <label class="form-label" for="ban-ip">IP address</label>
+            <input id="ban-ip" name="ip" class="form-input" placeholder="1.2.3.4" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="ban-reason">Reason (optional)</label>
+            <input id="ban-reason" name="reason" class="form-input" placeholder="Abuse / multi-account">
+          </div>
+          <button type="submit" class="btn btn-danger"><svg class="ico"><use href="#i-ban"/></svg>Ban IP</button>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-title">Banned addresses</div>
+        <div class="table-wrap" style="border:none;">
+          <table data-filter-table>
+            <thead><tr><th>IP</th><th>Reason</th><th>Banned</th><th></th></tr></thead>
+            <tbody>
+              {% for b in banned_ips %}
+              <tr>
+                <td class="mono" style="color:var(--accent);">{{ b.ip }}</td>
+                <td style="font-size:.74rem;">{{ b.reason or '—' }}</td>
+                <td class="mono" style="font-size:.66rem;color:var(--text-3);">{{ b.created_at | strftime }}</td>
+                <td>
+                  <form method="post" action="{{ url_for('admin_ip_unban', ban_id=b.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button class="btn btn-ghost btn-xs">Unban</button>
+                  </form>
+                </td>
+              </tr>
+              {% else %}
+              <tr class="table-empty-row"><td colspan="4" class="table-empty">No banned IPs.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════════ NAT / Ports ═══════════════ -->
+  <section class="admin-section" id="sec-nat" aria-labelledby="h-nat">
+    <div class="page-hdr">
+      <div><div class="eyebrow">Networking</div><h1 id="h-nat">NAT rules</h1><p>Port mappings applied automatically when a VPS is created and restored on panel restart.</p></div>
+      <span class="badge badge-grey">{{ nat_rules|length }} active</span>
+    </div>
+    <div class="table-wrap">
+      <table data-sortable data-filter-table>
+        <thead><tr>
+          <th class="sortable" data-sort="num">VPS ID <span class="sort-ind">↕</span></th>
+          <th>Container</th>
+          <th class="sortable">Container IP <span class="sort-ind">↕</span></th>
+          <th class="sortable" data-sort="num">SSH port <span class="sort-ind">↕</span></th>
+          <th>Extra ports</th>
+        </tr></thead>
+        <tbody>
+          {% for r in nat_rules %}
+          <tr>
+            <td class="mono" style="color:var(--text-3);" data-sort-value="{{ r.vps_id }}">{{ r.vps_id }}</td>
+            <td class="mono" style="font-size:.72rem;">{{ r.container_id[:22] }}</td>
+            <td class="mono" style="color:var(--blue);">{{ r.container_ip }}</td>
+            <td class="mono" style="color:var(--accent);font-weight:600;" data-sort-value="{{ r.ssh_port }}">{{ r.ssh_port }}</td>
+            <td class="mono" style="font-size:.72rem;color:var(--text-2);">{{ r.extra_ports }}</td>
+          </tr>
+          {% else %}
+          <tr class="table-empty-row"><td colspan="5" class="table-empty">No NAT rules yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="alert alert-info" style="margin-top:.9rem;">
+      <svg class="ico" style="width:16px;height:16px;flex-shrink:0;"><use href="#i-info"/></svg>
+      <span>To reapply all rules manually: <code>python3 -c "import sqlite3,nat; db=sqlite3.connect('panel.db'); db.row_factory=sqlite3.Row; nat.reapply_all_rules(db)"</code></span>
+    </div>
+  </section>
+
+  <!-- ═══════════════ Grant VPS ═══════════════ -->
+  <section class="admin-section" id="sec-grant" aria-labelledby="h-grant">
+    <div class="page-hdr">
+      <div><div class="eyebrow">Provisioning</div><h1 id="h-grant">Grant a VPS</h1><p>Create a Docker-backed instance for an existing account.</p></div>
+    </div>
+    <div class="card page-narrow">
+      <form method="post" action="{{ url_for('admin_grant_vps') }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <div class="form-group">
-        <label class="form-label">Message</label>
-        <input name="message" class="form-input" placeholder="Scheduled maintenance at 03:00 UTC…" maxlength="500">
+          <label class="form-label" for="grant-user">Username</label>
+          <input id="grant-user" name="username" class="form-input" placeholder="target username" required>
+        </div>
+        <div class="grid-3">
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" for="grant-cpu">CPU cores</label>
+            <input id="grant-cpu" name="cpu_cores" type="number" class="form-input" min="1" max="32" value="{{ config.get('vps_cpu_cores',4) }}">
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" for="grant-ram">RAM (GB)</label>
+            <input id="grant-ram" name="ram_gb" type="number" class="form-input" min="1" max="160" value="{{ config.get('vps_ram_gb',4) }}">
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" for="grant-disk">Disk (GB)</label>
+            <input id="grant-disk" name="disk_gb" type="number" class="form-input" min="5" max="2000" value="{{ config.get('vps_disk_gb',80) }}">
+          </div>
+        </div>
+        <div class="alert alert-info" style="margin-top:.9rem;">
+          <svg class="ico" style="width:16px;height:16px;flex-shrink:0;"><use href="#i-info"/></svg>
+          <span>All instances are Docker-ready. QEMU/KVM emulation is disabled by policy.</span>
+        </div>
+        <button type="submit" class="btn btn-primary" style="margin-top:.4rem;"><svg class="ico"><use href="#i-gift"/></svg>Provision VPS</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- ═══════════════ Panel config ═══════════════ -->
+  <section class="admin-section" id="sec-config" aria-labelledby="h-config">
+    <div class="page-hdr">
+      <div><div class="eyebrow">Configuration</div><h1 id="h-config">Free tier limits</h1><p>Defaults applied to every new VPS. Existing instances keep their resources.</p></div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-title">Default resources</div>
+        <form method="post" action="{{ url_for('admin_update_config') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="form-group">
+            <label class="form-label" for="cfg-cpu">CPU cores per VPS</label>
+            <input id="cfg-cpu" name="vps_cpu_cores" type="number" class="form-input" min="1" max="32" value="{{ config.get('vps_cpu_cores',4) }}">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="cfg-ram">RAM per VPS (GB)</label>
+            <input id="cfg-ram" name="vps_ram_gb" type="number" class="form-input" min="1" max="256" value="{{ config.get('vps_ram_gb',4) }}">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="cfg-disk">Disk per VPS (GB)</label>
+            <input id="cfg-disk" name="vps_disk_gb" type="number" class="form-input" min="5" max="2000" value="{{ config.get('vps_disk_gb',80) }}">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="cfg-slots">Max VPS slots per node</label>
+            <input id="cfg-slots" name="vps_max_per_node" type="number" class="form-input" min="1" max="10000" value="{{ config.get('vps_max_per_node',150) }}">
+          </div>
+          <button type="submit" class="btn btn-primary">Save limits</button>
+        </form>
       </div>
-      <button type="submit" class="btn btn-primary">Post</button>
-    </form>
-  </div>
+      <div class="card">
+        <div class="card-title">Advanced panel settings</div>
+        <p class="text-sm text-dim" style="margin-bottom:.8rem;">Privacy, anti-abuse and network configuration live on the dedicated configuration page.</p>
+        <a href="{{ url_for('admin_config') }}" class="btn btn-ghost"><svg class="ico"><use href="#i-sliders"/></svg>Open full panel configuration</a>
+        <hr class="divider">
+        <div class="card-title" style="margin-bottom:.5rem;">Current values</div>
+        <div style="display:flex;flex-direction:column;gap:.35rem;font-size:.74rem;color:var(--text-2);">
+          <div class="flex-b"><span>IP abuse check</span><span class="badge {{ 'badge-green' if config.get('IP_ABUSE_CHECK_ENABLED') == '1' else 'badge-grey' }}">{{ 'on' if config.get('IP_ABUSE_CHECK_ENABLED') == '1' else 'off' }}</span></div>
+          <div class="flex-b"><span>External IP intel</span><span class="badge {{ 'badge-green' if config.get('IP_INTEL_ENABLED') == '1' else 'badge-grey' }}">{{ 'on' if config.get('IP_INTEL_ENABLED') == '1' else 'off' }}</span></div>
+          <div class="flex-b"><span>Min free disk</span><span class="mono">{{ config.get('MIN_FREE_DISK_GB', '5') }} GB</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════════ Broadcast ═══════════════ -->
+  <section class="admin-section" id="sec-broadcast" aria-labelledby="h-broadcast">
+    <div class="page-hdr">
+      <div><div class="eyebrow">Communication</div><h1 id="h-broadcast">Broadcast</h1><p>Pin a notice to the top of every authenticated page.</p></div>
+    </div>
+    <div class="card page-narrow">
+      {% if broadcast and broadcast.active %}
+      <div class="alert alert-warn">
+        <svg class="ico" style="width:16px;height:16px;flex-shrink:0;"><use href="#i-megaphone"/></svg>
+        <span><strong>Active:</strong> “{{ broadcast.message }}”</span>
+      </div>
+      <form method="post" action="{{ url_for('admin_broadcast_clear') }}" style="margin-bottom:1.1rem;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn btn-ghost btn-sm">Clear broadcast</button>
+      </form>
+      <hr class="divider">
+      {% endif %}
+      <form method="post" action="{{ url_for('admin_broadcast_set') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="form-group">
+          <label class="form-label" for="bc-msg">Message</label>
+          <input id="bc-msg" name="message" class="form-input" placeholder="Scheduled maintenance at 03:00 UTC…" maxlength="500">
+        </div>
+        <button type="submit" class="btn btn-primary"><svg class="ico"><use href="#i-megaphone"/></svg>Publish broadcast</button>
+      </form>
+    </div>
+  </section>
 </div>
 
 <!-- Resources modal -->
-<div id="res-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:1000;align-items:center;justify-content:center;">
-  <div style="background:var(--bg-1);border:1px solid var(--border);border-radius:var(--r-xl);padding:1.25rem;max-width:400px;width:90%;">
-    <h3 style="margin-bottom:.75rem;">Update VPS resources</h3>
+<div id="res-modal" class="modal-backdrop" hidden>
+  <div class="card" role="dialog" aria-modal="true" aria-labelledby="res-title" style="max-width:420px;width:92%;">
+    <div class="card-title" id="res-title">Update VPS resources</div>
+    <div class="mono text-xs text-muted" id="res-target" style="margin-bottom:.7rem;"></div>
     <form method="post" id="res-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <div class="form-group">
-        <label class="form-label">CPU cores</label>
-        <input name="cpu_cores" type="number" class="form-input" min="1" max="32">
+        <label class="form-label" for="res-cpu">CPU cores</label>
+        <input id="res-cpu" name="cpu_cores" type="number" class="form-input" min="1" max="32" value="{{ config.get('vps_cpu_cores',4) }}">
       </div>
       <div class="form-group">
-        <label class="form-label">RAM (GB)</label>
-        <input name="ram_gb" type="number" class="form-input" min="1" max="256">
+        <label class="form-label" for="res-ram">RAM (GB)</label>
+        <input id="res-ram" name="ram_gb" type="number" class="form-input" min="1" max="256" value="{{ config.get('vps_ram_gb',4) }}">
       </div>
       <div class="form-group">
-        <label class="form-label">Disk (GB)</label>
-        <input name="disk_gb" type="number" class="form-input" min="5" max="2000">
+        <label class="form-label" for="res-disk">Disk (GB)</label>
+        <input id="res-disk" name="disk_gb" type="number" class="form-input" min="5" max="2000" value="{{ config.get('vps_disk_gb',80) }}">
       </div>
-      <div style="display:flex;gap:.5rem;">
-        <button type="submit" class="btn btn-primary">Save</button>
+      <div class="btn-group">
+        <button type="submit" class="btn btn-primary">Save resources</button>
         <button type="button" class="btn btn-ghost" onclick="closeResModal()">Cancel</button>
       </div>
     </form>
   </div>
 </div>
 
-</main>
-</div>
-</div>
+<style>
+.modal-backdrop { position:fixed; inset:0; z-index:1200; background:rgba(0,0,0,.6); backdrop-filter:blur(3px); display:flex; align-items:center; justify-content:center; padding:1rem; }
+.modal-backdrop[hidden] { display:none; }
+.admin-section { display:none; }
+.admin-section.active { display:block; animation:secIn .22s var(--ease); }
+@keyframes secIn { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:none; } }
+</style>
+
 <script>
-function showSec(name){
-  document.querySelectorAll('.admin-section').forEach(s=>s.classList.remove('active'));
-  document.querySelectorAll('.admin-nav a').forEach(a=>a.classList.remove('active'));
-  const s=document.getElementById('sec-'+name), n=document.getElementById('nav-'+name);
-  if(s) s.classList.add('active'); if(n) n.classList.add('active');
-  event.preventDefault();
+function showSection(name, opts) {
+  opts = opts || {};
+  const target = document.getElementById('sec-' + name);
+  if (!target) return false;
+  document.querySelectorAll('.admin-section').forEach(s => s.classList.remove('active'));
+  target.classList.add('active');
+  document.querySelectorAll('.app-sidebar .nav-link[data-section]').forEach(a => {
+    a.classList.toggle('active', a.dataset.section === name);
+  });
+  if (opts.scroll !== false) window.scrollTo({ top: 0, behavior: 'smooth' });
+  const title = target.querySelector('h1');
+  if (title) {
+    document.title = title.textContent + ' — DeupGaming';
+    const bar = document.getElementById('pageTitle');
+    if (bar) bar.textContent = title.textContent;
+  }
+  return true;
 }
-function filterVps(){
-  const q=(document.getElementById('vps-search').value||'').toLowerCase();
-  document.querySelectorAll('#vps-table tbody tr').forEach(tr=>{
-    tr.style.display = tr.textContent.toLowerCase().includes(q) ? '' : 'none';
+(function () {
+  const page = document.querySelector('[data-admin-page]');
+  if (!page) return;
+  const fromHash = (location.hash || '').replace('#', '');
+  const landing = page.dataset.landing || 'overview';
+  showSection(fromHash || landing, { scroll: false });
+
+  document.querySelectorAll('.app-sidebar .nav-link[data-section]').forEach(a => {
+    a.addEventListener('click', (e) => {
+      if (a.pathname !== location.pathname) return;
+      e.preventDefault();
+      showSection(a.dataset.section);
+      history.replaceState(null, '', '#' + a.dataset.section);
+    });
+  });
+  window.addEventListener('hashchange', () => {
+    const name = (location.hash || '').replace('#', '');
+    if (name) showSection(name, { scroll: false });
+  });
+
+  // Apply the administrator's saved overview widget order/visibility.
+  const wrap = document.getElementById('overviewWidgets');
+  if (wrap) {
+    let layout = [];
+    try { layout = JSON.parse(wrap.dataset.layout || '[]'); } catch (e) { layout = []; }
+    if (Array.isArray(layout) && layout.length) {
+      const nodes = {};
+      wrap.querySelectorAll('[data-widget]').forEach(n => { nodes[n.dataset.widget] = n; });
+      layout.forEach(item => {
+        const id = typeof item === 'string' ? item : item && item.id;
+        const visible = typeof item === 'string' ? true : !(item && item.visible === false);
+        const node = nodes[id];
+        if (!node) return;
+        node.style.display = visible ? '' : 'none';
+        wrap.appendChild(node);
+      });
+    }
+  }
+})();
+
+function toggleAll(cls, checked) {
+  document.querySelectorAll('.' + cls).forEach(c => c.checked = checked);
+}
+function filterTable(id, value) {
+  const q = (value || '').trim().toLowerCase();
+  document.querySelectorAll('#' + id + ' tbody tr').forEach(tr => {
+    if (tr.classList.contains('table-empty-row')) return;
+    tr.style.display = !q || tr.textContent.toLowerCase().includes(q) ? '' : 'none';
   });
 }
-function filterUsers(){
-  const q=(document.getElementById('user-search').value||'').toLowerCase();
-  document.querySelectorAll('#user-table tbody tr').forEach(tr=>{
-    tr.style.display = tr.textContent.toLowerCase().includes(q) ? '' : 'none';
-  });
+function openResModal(id, name) {
+  const form = document.getElementById('res-form');
+  form.action = '/admin/vps/' + id + '/resources';
+  document.getElementById('res-target').textContent = name || ('VPS #' + id);
+  document.getElementById('res-modal').hidden = false;
 }
-function toggleAllVps(cb){
-  document.querySelectorAll('.vps-cb').forEach(c=>c.checked=cb.checked);
+function closeResModal() {
+  document.getElementById('res-modal').hidden = true;
 }
-function toggleAllUsers(cb){
-  document.querySelectorAll('.user-cb').forEach(c=>c.checked=cb.checked);
-}
-function openResModal(id){
-  document.getElementById('res-form').action = '/admin/vps/'+id+'/resources';
-  document.getElementById('res-modal').style.display='flex';
-}
-function closeResModal(){
-  document.getElementById('res-modal').style.display='none';
-}
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeResModal();
+});
+document.getElementById('res-modal')?.addEventListener('click', e => {
+  if (e.target.id === 'res-modal') closeResModal();
+});
 </script>
 {% endblock %}

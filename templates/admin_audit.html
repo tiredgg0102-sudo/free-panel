@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Audit Logs — DeupGaming{% endblock %}
+{% block page_title %}Audit Logs{% endblock %}
+{% block page_subtitle %}Immutable record of administrative actions{% endblock %}
+{% block body %}
+<div class="page">
+  <div class="page-hdr">
+    <div>
+      <div class="eyebrow">Security</div>
+      <h1>Audit logs</h1>
+      <p>Every privileged action is recorded by the panel. Entries are read-only and cannot be edited from this interface.</p>
+    </div>
+    <div class="btn-group">
+      <a href="{{ url_for('admin_security') }}" class="btn btn-ghost btn-sm"><svg class="ico"><use href="#i-shield"/></svg>Security Center</a>
+    </div>
+  </div>
+
+  <form method="get" action="{{ url_for('admin_audit') }}" class="toolbar">
+    <select name="action" class="form-input" style="width:auto;min-width:200px;" aria-label="Filter by action">
+      <option value="">All actions</option>
+      {% for a in actions %}
+      <option value="{{ a }}" {{ 'selected' if action_filter == a }}>{{ a }}</option>
+      {% endfor %}
+    </select>
+    <select name="limit" class="form-input" style="width:auto;" aria-label="Rows">
+      {% for n in [100, 200, 500, 1000] %}
+      <option value="{{ n }}" {{ 'selected' if limit == n }}>Last {{ n }}</option>
+      {% endfor %}
+    </select>
+    <button class="btn btn-ghost btn-sm">Apply filter</button>
+    <input class="form-input" placeholder="Quick filter this page…" style="max-width:240px;" oninput="filterTable('audit-table', this.value)" aria-label="Filter loaded rows">
+    {% if action_filter %}<a href="{{ url_for('admin_audit') }}" class="btn btn-ghost btn-sm">Clear</a>{% endif %}
+  </form>
+
+  <div class="table-wrap">
+    <table id="audit-table" data-sortable>
+      <thead><tr>
+        <th class="sortable" data-sort="num">ID <span class="sort-ind">↕</span></th>
+        <th class="sortable">Admin <span class="sort-ind">↕</span></th>
+        <th class="sortable">Action <span class="sort-ind">↕</span></th>
+        <th class="sortable">Target <span class="sort-ind">↕</span></th>
+        <th class="sortable" data-sort="num">Timestamp <span class="sort-ind">↕</span></th>
+      </tr></thead>
+      <tbody>
+        {% for r in rows %}
+        <tr>
+          <td class="mono" style="color:var(--text-3);" data-sort-value="{{ r.id }}">{{ r.id }}</td>
+          <td class="mono" style="color:var(--text);">{{ r.username or ('#' ~ r.admin_id if r.admin_id else 'system') }}</td>
+          <td><code>{{ r.action }}</code></td>
+          <td class="mono" style="font-size:.72rem;color:var(--text-2);">{{ r.target or '—' }}</td>
+          <td class="mono" style="font-size:.68rem;color:var(--text-3);" data-sort-value="{{ r.created_at }}">{{ r.created_at | strftime }}</td>
+        </tr>
+        {% else %}
+        <tr class="table-empty-row"><td colspan="5" class="table-empty">No audit entries match this filter.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="table-meta">
+    <span>Showing up to {{ limit }} entries{% if action_filter %} for <code>{{ action_filter }}</code>{% endif %}</span>
+    <span>{{ rows|length }} row(s)</span>
+  </div>
+</div>
+
+<script>
+function filterTable(id, value) {
+  const q = (value || '').trim().toLowerCase();
+  document.querySelectorAll('#' + id + ' tbody tr').forEach(tr => {
+    if (tr.classList.contains('table-empty-row')) return;
+    tr.style.display = !q || tr.textContent.toLowerCase().includes(q) ? '' : 'none';
+  });
+}
+</script>
+{% endblock %}

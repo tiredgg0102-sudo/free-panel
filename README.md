@@ -83,6 +83,22 @@ never overwritten.
 > server-side prerequisites, and confirms that isolation was validated. See
 > [docs/SSHX_SECURITY.md](docs/SSHX_SECURITY.md).
 
+## Admin console & appearance
+
+`/admin` is the operations console: overview, VPS instances, users, IP bans,
+NAT/ports, grant VPS, panel limits and broadcast. Dedicated pages cover
+Security Center (`/admin/security`), audit logs (`/admin/audit`), nodes,
+Access & Sessions (`/admin/sshx`) and integrations.
+
+**Theme Studio** (`/admin/theme`) ships eight built-in themes plus a validated
+custom-theme editor with live preview, duplicate, delete, import and export.
+**System Preferences** (`/admin/preferences`) controls density, the default
+landing section, sidebar state and overview widget layout. Both are stored
+server-side per administrator in the `admin_prefs` and `custom_themes` tables;
+they never touch security configuration, limits, sessions or audit history.
+Themes and preferences are not written to `localStorage` — only the panel
+session cookie identifies the administrator.
+
 ## How a VPS is built (chroot backend)
 
 ```

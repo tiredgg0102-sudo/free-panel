@@ -6,7 +6,7 @@ Users can self-register and create one VPS. No port forwarding UI needed —
 ports are assigned automatically and shown on the dashboard.
 """
 
-import os, sqlite3, time, secrets, threading, base64, datetime, hmac
+import os, sqlite3, time, secrets, threading, base64, datetime, hmac, json
 from datetime import timedelta
 from flask import (Flask, request, render_template, redirect, url_for,
                    jsonify, session, Response, stream_with_context, flash, abort)
@@ -36,6 +36,7 @@ import nat
 import sshx_manager as sshx
 import discord_integration as discord_mod
 import youtube_integration as youtube_mod
+import themes as theme_engine
 
 DB = "panel.db"
 
@@ -250,6 +251,22 @@ def init_db():
     CREATE TABLE IF NOT EXISTS panel_config (
         key TEXT PRIMARY KEY, value TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS admin_prefs (
+        user_id INTEGER PRIMARY KEY,
+        theme_id TEXT DEFAULT 'midnight',
+        density TEXT DEFAULT 'comfortable',
+        sidebar_collapsed INTEGER DEFAULT 0,
+        landing_section TEXT DEFAULT 'overview',
+        dashboard_layout TEXT,
+        updated_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS custom_themes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        config TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
     """)
     db.execute("INSERT OR IGNORE INTO broadcast(id,message,active,updated_at) VALUES(1,'',0,0)")
     for stmt in [
@@ -335,12 +352,165 @@ def generate_recovery_code():
     return "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(6))
 
 
+# ── UI preferences & themes ──────────────────────────────────────────────────
+
+ADMIN_SECTIONS = [
+    ("overview", "Overview"),
+    ("vpses", "VPS Instances"),
+    ("users", "Users"),
+    ("bans", "IP Bans"),
+    ("nat", "NAT / Ports"),
+    ("grant", "Grant VPS"),
+    ("config", "Panel Config"),
+    ("broadcast", "Broadcast"),
+]
+
+DEFAULT_PREFS = {
+    "theme_id": theme_engine.DEFAULT_THEME_ID,
+    "density": "comfortable",
+    "sidebar_collapsed": 0,
+    "landing_section": "overview",
+    "dashboard_layout": "",
+}
+
+
+def json_dumps_compact(value, pretty=False):
+    return json.dumps(value, indent=2 if pretty else None,
+                      separators=None if pretty else (",", ":"),
+                      sort_keys=True)
+
+
+def json_loads_safe(raw):
+    try:
+        return json.loads(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _default_prefs(uid=None):
+    prefs = dict(DEFAULT_PREFS)
+    prefs["user_id"] = uid
+    return prefs
+
+
+def get_admin_prefs(uid=None):
+    """Return this administrator's UI preferences, tolerating a missing table.
+
+    Tests and older databases may not have ``admin_prefs`` yet; callers always
+    get a complete, safe default so rendering never depends on migration order.
+    """
+    uid = uid if uid is not None else getattr(current_user, "id", None)
+    prefs = _default_prefs(uid)
+    if uid is None:
+        return prefs
+    try:
+        db = get_db()
+        row = db.execute("SELECT * FROM admin_prefs WHERE user_id=?", (uid,)).fetchone()
+        db.close()
+    except sqlite3.Error:
+        return prefs
+    if row:
+        prefs.update({k: row[k] for k in row.keys() if k in prefs})
+    if prefs.get("density") not in ("comfortable", "compact"):
+        prefs["density"] = "comfortable"
+    if prefs.get("landing_section") not in dict(ADMIN_SECTIONS):
+        prefs["landing_section"] = "overview"
+    return prefs
+
+
+def save_admin_prefs(uid, **changes):
+    uid = int(uid)
+    prefs = get_admin_prefs(uid)
+    prefs.update({k: v for k, v in changes.items() if k in DEFAULT_PREFS})
+    if prefs.get("density") not in ("comfortable", "compact"):
+        prefs["density"] = "comfortable"
+    if prefs.get("landing_section") not in dict(ADMIN_SECTIONS):
+        prefs["landing_section"] = "overview"
+    try:
+        db = get_db()
+        db.execute(
+            """INSERT INTO admin_prefs
+                 (user_id, theme_id, density, sidebar_collapsed,
+                  landing_section, dashboard_layout, updated_at)
+               VALUES(?,?,?,?,?,?,?)
+               ON CONFLICT(user_id) DO UPDATE SET
+                 theme_id=excluded.theme_id,
+                 density=excluded.density,
+                 sidebar_collapsed=excluded.sidebar_collapsed,
+                 landing_section=excluded.landing_section,
+                 dashboard_layout=excluded.dashboard_layout,
+                 updated_at=excluded.updated_at""",
+            (uid, prefs["theme_id"], prefs["density"],
+             int(prefs["sidebar_collapsed"] or 0), prefs["landing_section"],
+             prefs.get("dashboard_layout") or "", int(time.time())),
+        )
+        db.commit()
+        db.close()
+    except sqlite3.Error:
+        return None
+    return prefs
+
+
+def list_custom_themes(uid=None):
+    uid = uid if uid is not None else getattr(current_user, "id", None)
+    if uid is None:
+        return []
+    try:
+        db = get_db()
+        rows = db.execute(
+            "SELECT * FROM custom_themes WHERE owner_id=? ORDER BY name COLLATE NOCASE",
+            (uid,),
+        ).fetchall()
+        db.close()
+    except sqlite3.Error:
+        return []
+    return [dict(r) for r in rows]
+
+
+def get_admin_theme(uid=None):
+    """Resolve the administrator's saved theme, falling back to Midnight Dark."""
+    prefs = get_admin_prefs(uid)
+    return theme_engine.resolve_theme(prefs["theme_id"], list_custom_themes(uid))
+
+
+def _require_admin():
+    if not current_user.is_authenticated:
+        abort(401)
+    if not current_user.is_admin:
+        abort(403)
+
+
 # ── Template helpers ──────────────────────────────────────────────────────────
 
 @app.template_filter("strftime")
 def strftime_filter(ts):
     try: return datetime.datetime.fromtimestamp(int(ts)).strftime("%Y-%m-%d %H:%M")
     except: return str(ts)
+
+
+@app.template_filter("human_size")
+def human_size_filter(n):
+    try:
+        n = float(n)
+    except (TypeError, ValueError):
+        return "—"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(n) < 1024 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
+@app.template_filter("status_class")
+def status_class_filter(status):
+    status = str(status or "").lower()
+    if status in ("running", "active", "online", "ok"):
+        return "badge-green"
+    if status in ("failed", "suspended", "error", "offline", "banned"):
+        return "badge-red"
+    if status in ("creating", "queued", "pending", "starting"):
+        return "badge-yellow"
+    return "badge-grey"
 
 @app.template_filter("parse_ssh_command")
 def parse_ssh_command_filter(ssh_command):
@@ -363,17 +533,49 @@ def detect_node_url():
 
 @app.context_processor
 def inject_globals():
-    db  = get_db()
-    row = db.execute("SELECT message,active FROM broadcast WHERE id=1").fetchone()
-    db.close()
-    from flask_login import current_user
-    is_admin = getattr(current_user, "is_admin", False) if current_user.is_authenticated else False
+    try:
+        db  = get_db()
+        row = db.execute("SELECT message,active FROM broadcast WHERE id=1").fetchone()
+        db.close()
+    except sqlite3.Error:
+        row = None
+    is_authed = current_user.is_authenticated
+    is_admin = getattr(current_user, "is_admin", False) if is_authed else False
+    prefs = get_admin_prefs() if is_authed else _default_prefs()
+    ui_theme = get_admin_theme() if is_authed else theme_engine.THEMES_BY_ID[theme_engine.DEFAULT_THEME_ID]
+    customs = list_custom_themes() if is_authed else []
+    choices = []
+    for t in theme_engine.BUILTIN_THEMES:
+        v = t["vars"]
+        choices.append({
+            "id": t["id"], "name": t["name"], "dark": t["dark"],
+            "accent": v["accent"], "bg": v["bg"], "card": v["bg-1"],
+        })
+    for ct in customs:
+        cfg = json_loads_safe(ct.get("config")) or {}
+        v = cfg.get("vars") or {}
+        choices.append({
+            "id": f"custom-{ct['id']}", "name": ct["name"],
+            "dark": bool(cfg.get("dark", True)),
+            "accent": v.get("accent", "#888888"),
+            "bg": v.get("bg", "#0a0e17"),
+            "card": v.get("bg-1", "#0f1520"),
+        })
     return dict(
         broadcast_message=(row["message"] if row and row["active"] and row["message"] else None),
         node_url=node_mesh.get_node_url(),
         node_code=(node_mesh.NODE_CODE if is_admin else None),
         kvm_available=kvm_available(),
         public_ip=nat.get_public_ip(),
+        ui_prefs=prefs,
+        ui_theme=ui_theme,
+        current_theme_id=prefs.get("theme_id"),
+        theme_css=theme_engine.theme_css(ui_theme),
+        theme_is_dark=bool(ui_theme.get("dark", True)),
+        admin_sections=ADMIN_SECTIONS,
+        builtin_themes=theme_engine.BUILTIN_THEMES,
+        custom_themes=customs,
+        theme_choices=choices,
     )
 
 
@@ -1167,8 +1369,19 @@ def admin():
     cfg   = {r["key"]:r["value"] for r in db.execute("SELECT key,value FROM panel_config").fetchall()}
     nat_rules = db.execute("SELECT * FROM nat_rules ORDER BY ssh_port").fetchall()
     banned_ips = db.execute("SELECT * FROM banned_ips ORDER BY created_at DESC").fetchall()
+    recent_audit = db.execute(
+        """SELECT a.*, u.username FROM admin_audit a
+           LEFT JOIN users u ON u.id=a.admin_id
+           ORDER BY a.id DESC LIMIT 8"""
+    ).fetchall()
+    suspended_users = db.execute(
+        "SELECT COUNT(*) c FROM users WHERE is_suspended=1").fetchone()["c"]
+    failed_vps = db.execute(
+        "SELECT COUNT(*) c FROM vps WHERE status='failed'").fetchone()["c"]
     return render_template("admin.html",
         vpses=vpses, users=users, broadcast=bc, host=host,
+        recent_audit=recent_audit, suspended_users=suspended_users,
+        failed_vps=failed_vps,
         config=cfg, nat_rules=nat_rules,
         max_vps=get_max_vps_per_node(),
         queue_length=queue.queue_length(),
@@ -1243,8 +1456,11 @@ def admin_broadcast_set():
 @login_required
 def admin_broadcast_clear():
     if not current_user.is_admin: return "Forbidden", 403
-    get_db().execute("UPDATE broadcast SET active=0 WHERE id=1"); get_db().commit()
-    flash("Cleared"); return redirect(url_for("admin"))
+    db = get_db()
+    db.execute("UPDATE broadcast SET active=0, updated_at=? WHERE id=1", (int(time.time()),))
+    db.commit()
+    db.close()
+    flash("Broadcast cleared"); return redirect(url_for("admin"))
 
 @app.route("/admin/grant-vps", methods=["POST"])
 @login_required
@@ -2092,6 +2308,322 @@ def admin_sshx():
         contained=sshx.is_contained(),
         prereq_ok=prereq_ok,
         prereq_failures=prereq_failures,
+    )
+
+
+# ── Appearance & preferences ──────────────────────────────────────────────────
+
+def _owned_custom_theme(theme_id):
+    """Return the current administrator's custom theme row, or None."""
+    try:
+        theme_id = int(theme_id)
+    except (TypeError, ValueError):
+        return None
+    db = get_db()
+    row = db.execute(
+        "SELECT * FROM custom_themes WHERE id=? AND owner_id=?",
+        (theme_id, current_user.id),
+    ).fetchone()
+    db.close()
+    return row
+
+
+@app.route("/admin/theme", methods=["GET"])
+@login_required
+def admin_theme():
+    _require_admin()
+    customs = list_custom_themes()
+    payload = []
+    for row in customs:
+        cfg = json_loads_safe(row.get("config")) or {}
+        payload.append({
+            "id": row["id"],
+            "name": row["name"],
+            "config": cfg,
+        })
+    return render_template(
+        "admin_theme.html",
+        custom_themes=customs,
+        custom_payload=payload,
+        active_theme_id=get_admin_prefs()["theme_id"],
+    )
+
+
+@app.template_filter("fromjson")
+def fromjson_filter(raw):
+    return json_loads_safe(raw) or {}
+
+
+@app.route("/admin/theme/select", methods=["POST"])
+@login_required
+def admin_theme_select():
+    _require_admin()
+    theme_id = (request.form.get("theme_id") or "").strip()
+    valid = set(theme_engine.THEMES_BY_ID)
+    for row in list_custom_themes():
+        valid.add(f"custom-{row['id']}")
+    if theme_id not in valid:
+        flash("Unknown theme selection")
+        return redirect(url_for("admin_theme"))
+    save_admin_prefs(current_user.id, theme_id=theme_id)
+    _audit_log("theme_selected", theme_id)
+    flash("Theme applied")
+    nxt = request.form.get("next") or url_for("admin_theme")
+    if not nxt.startswith("/") or nxt.startswith("//"):
+        nxt = url_for("admin_theme")
+    return redirect(nxt)
+
+
+@app.route("/admin/theme/custom", methods=["POST"])
+@login_required
+def admin_theme_custom():
+    _require_admin()
+    edit_id = request.form.get("theme_id", "").strip()
+    payload = {
+        "name": request.form.get("name", ""),
+        "base": request.form.get("base", ""),
+        "accent": request.form.get("accent", ""),
+        "secondary": request.form.get("secondary", ""),
+        "bg": request.form.get("bg", ""),
+        "sidebar": request.form.get("sidebar", ""),
+        "card": request.form.get("card", ""),
+        "text": request.form.get("text", ""),
+        "border": request.form.get("border", ""),
+        "radius": request.form.get("radius", "5"),
+    }
+    built, errors = theme_engine.build_custom_theme(payload)
+    if errors:
+        for err in errors[:4]:
+            flash(err)
+        return redirect(url_for("admin_theme"))
+    config = json_dumps_compact(built)
+    try:
+        db = get_db()
+        if edit_id:
+            row = _owned_custom_theme(edit_id)
+            if not row:
+                db.close()
+                flash("Custom theme not found")
+                return redirect(url_for("admin_theme"))
+            db.execute(
+                "UPDATE custom_themes SET name=?, config=? WHERE id=? AND owner_id=?",
+                (built["name"], config, row["id"], current_user.id),
+            )
+            theme_id = f"custom-{row['id']}"
+            _audit_log("theme_updated", built["name"])
+        else:
+            cur = db.execute(
+                "INSERT INTO custom_themes(owner_id,name,config,created_at) VALUES(?,?,?,?)",
+                (current_user.id, built["name"], config, int(time.time())),
+            )
+            theme_id = f"custom-{cur.lastrowid}"
+            _audit_log("theme_created", built["name"])
+        db.commit()
+        db.close()
+    except sqlite3.Error as exc:
+        flash(f"Could not save theme: {exc}")
+        return redirect(url_for("admin_theme"))
+    if request.form.get("apply") == "1":
+        save_admin_prefs(current_user.id, theme_id=theme_id)
+    flash("Theme saved")
+    return redirect(url_for("admin_theme"))
+
+
+@app.route("/admin/theme/<int:theme_id>/delete", methods=["POST"])
+@login_required
+def admin_theme_delete(theme_id):
+    _require_admin()
+    row = _owned_custom_theme(theme_id)
+    if not row:
+        flash("Custom theme not found")
+        return redirect(url_for("admin_theme"))
+    try:
+        db = get_db()
+        db.execute("DELETE FROM custom_themes WHERE id=? AND owner_id=?",
+                   (theme_id, current_user.id))
+        db.commit()
+        db.close()
+    except sqlite3.Error as exc:
+        flash(f"Could not delete theme: {exc}")
+        return redirect(url_for("admin_theme"))
+    prefs = get_admin_prefs()
+    if prefs["theme_id"] == f"custom-{theme_id}":
+        save_admin_prefs(current_user.id, theme_id=theme_engine.DEFAULT_THEME_ID)
+    _audit_log("theme_deleted", row["name"])
+    flash("Theme deleted")
+    return redirect(url_for("admin_theme"))
+
+
+@app.route("/admin/theme/<int:theme_id>/duplicate", methods=["POST"])
+@login_required
+def admin_theme_duplicate(theme_id):
+    _require_admin()
+    row = _owned_custom_theme(theme_id)
+    if not row:
+        flash("Custom theme not found")
+        return redirect(url_for("admin_theme"))
+    try:
+        cfg = json_loads_safe(row["config"]) or {}
+    except Exception:
+        cfg = {}
+    name = f"{row['name']} copy"[:48]
+    try:
+        db = get_db()
+        db.execute(
+            "INSERT INTO custom_themes(owner_id,name,config,created_at) VALUES(?,?,?,?)",
+            (current_user.id, name, row["config"], int(time.time())),
+        )
+        db.commit()
+        db.close()
+    except sqlite3.Error as exc:
+        flash(f"Could not duplicate theme: {exc}")
+        return redirect(url_for("admin_theme"))
+    _audit_log("theme_duplicated", row["name"])
+    flash("Theme duplicated")
+    return redirect(url_for("admin_theme"))
+
+
+@app.route("/admin/theme/import", methods=["POST"])
+@login_required
+def admin_theme_import():
+    _require_admin()
+    raw = request.form.get("payload", "")
+    built, errors = theme_engine.parse_import(raw)
+    if errors:
+        for err in errors[:4]:
+            flash(err)
+        return redirect(url_for("admin_theme"))
+    try:
+        db = get_db()
+        cur = db.execute(
+            "INSERT INTO custom_themes(owner_id,name,config,created_at) VALUES(?,?,?,?)",
+            (current_user.id, built["name"], json_dumps_compact(built), int(time.time())),
+        )
+        db.commit()
+        db.close()
+    except sqlite3.Error as exc:
+        flash(f"Could not import theme: {exc}")
+        return redirect(url_for("admin_theme"))
+    _audit_log("theme_imported", built["name"])
+    if request.form.get("apply") == "1":
+        save_admin_prefs(current_user.id, theme_id=f"custom-{cur.lastrowid}")
+    flash("Theme imported")
+    return redirect(url_for("admin_theme"))
+
+
+@app.route("/admin/theme/<int:theme_id>/export")
+@login_required
+def admin_theme_export(theme_id):
+    _require_admin()
+    row = _owned_custom_theme(theme_id)
+    if not row:
+        abort(404)
+    cfg = json_loads_safe(row["config"]) or {"name": row["name"], "vars": {}}
+    body = json_dumps_compact(cfg, pretty=True)
+    name = "".join(c for c in row["name"] if c.isalnum() or c in " -_").strip() or "theme"
+    return Response(
+        body,
+        mimetype="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{name}.json"'},
+    )
+
+
+@app.route("/admin/preferences", methods=["GET", "POST"])
+@login_required
+def admin_preferences():
+    _require_admin()
+    if request.method == "POST":
+        if request.form.get("reset") == "1":
+            save_admin_prefs(current_user.id, theme_id=theme_engine.DEFAULT_THEME_ID,
+                             density="comfortable", landing_section="overview",
+                             sidebar_collapsed=0, dashboard_layout="")
+            _audit_log("preferences_reset", "ui")
+            flash("Preferences reset to defaults")
+            return redirect(url_for("admin_preferences"))
+        density = request.form.get("density", "comfortable")
+        landing = request.form.get("landing_section", "overview")
+        collapsed = 1 if request.form.get("sidebar_collapsed") else 0
+        layout = (request.form.get("dashboard_layout") or "").strip()
+        if layout:
+            parsed = json_loads_safe(layout)
+            if not isinstance(parsed, list):
+                flash("Dashboard layout must be a JSON list; keeping previous layout")
+                layout = get_admin_prefs().get("dashboard_layout") or ""
+            else:
+                layout = json_dumps_compact(parsed)
+        save_admin_prefs(
+            current_user.id,
+            density=density,
+            landing_section=landing,
+            sidebar_collapsed=collapsed,
+            dashboard_layout=layout,
+        )
+        _audit_log("preferences_updated", "ui")
+        flash("Preferences saved")
+        return redirect(url_for("admin_preferences"))
+    return render_template(
+        "admin_preferences.html",
+        custom_themes=list_custom_themes(),
+    )
+
+
+@app.route("/admin/audit")
+@login_required
+def admin_audit():
+    _require_admin()
+    action = (request.args.get("action") or "").strip()
+    try:
+        limit = max(1, min(int(request.args.get("limit", 200)), 1000))
+    except (TypeError, ValueError):
+        limit = 200
+    db = get_db()
+    if action:
+        rows = db.execute(
+            """SELECT a.*, u.username FROM admin_audit a
+               LEFT JOIN users u ON u.id=a.admin_id
+               WHERE a.action LIKE ? ORDER BY a.id DESC LIMIT ?""",
+            (f"%{action}%", limit),
+        ).fetchall()
+    else:
+        rows = db.execute(
+            """SELECT a.*, u.username FROM admin_audit a
+               LEFT JOIN users u ON u.id=a.admin_id
+               ORDER BY a.id DESC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+    actions = [r["action"] for r in db.execute(
+        "SELECT DISTINCT action FROM admin_audit ORDER BY action").fetchall()]
+    db.close()
+    return render_template("admin_audit.html", rows=rows, action_filter=action,
+                           actions=actions, limit=limit)
+
+
+@app.route("/admin/security")
+@login_required
+def admin_security():
+    _require_admin()
+    db = get_db()
+    bans = db.execute("SELECT * FROM banned_ips ORDER BY created_at DESC LIMIT 50").fetchall()
+    recent = db.execute(
+        """SELECT a.*, u.username FROM admin_audit a
+           LEFT JOIN users u ON u.id=a.admin_id
+           ORDER BY a.id DESC LIMIT 15"""
+    ).fetchall()
+    suspended = db.execute(
+        "SELECT COUNT(*) c FROM users WHERE is_suspended=1").fetchone()["c"]
+    failed = db.execute(
+        "SELECT COUNT(*) c FROM vps WHERE status='failed'").fetchone()["c"]
+    db.close()
+    try:
+        ssh_stats = sshx.security_stats()
+    except Exception:
+        ssh_stats = {}
+    return render_template(
+        "admin_security.html",
+        bans=bans, recent=recent, suspended=suspended, failed=failed,
+        ssh_stats=ssh_stats,
+        ssh_enabled=sshx.is_globally_enabled(),
+        ssh_contained=sshx.is_contained(),
     )
 
 
